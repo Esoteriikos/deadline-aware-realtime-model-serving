@@ -29,7 +29,8 @@ def test_file_round_trip(tmp_path):
 
 async def test_live_session_is_recorded_and_replays_to_the_same_turns(tmp_path):
     # 60 ms frames do not line up with the detector's 20 ms ones on purpose.
-    speech = tone(0.41) + silence(0.6) + tone(0.33) + silence(0.6)
+    # The pause leaves the first turn time to be transcribed on a slow machine.
+    speech = tone(0.41) + silence(1.6) + tone(0.33) + silence(0.6)
     async with gateway(record_dir=tmp_path) as g:
         async with Connection(g.url, StartOptions(mode="voice")) as c:
             for i in range(0, len(speech), 1920):

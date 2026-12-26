@@ -8,11 +8,22 @@ the rest replaces what was left of the previous chunk.
 
 from __future__ import annotations
 
+import math
 from dataclasses import dataclass, field
 from typing import Literal
 
 Action = list[float]
 Mode = Literal["run", "hold", "stop"]
+
+
+def usable(plan: object, joints: int) -> bool:
+    """A non-empty list of actions with one finite number per joint."""
+    return (
+        isinstance(plan, list)
+        and len(plan) > 0
+        and all(isinstance(a, list) and len(a) == joints for a in plan)
+        and all(isinstance(v, int | float) and math.isfinite(v) for a in plan for v in a)
+    )
 
 
 @dataclass

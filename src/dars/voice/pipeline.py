@@ -25,6 +25,7 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
+import logging
 import re
 from dataclasses import dataclass, field
 
@@ -35,6 +36,8 @@ from dars.fallback import Reason, first_to_answer
 from dars.gateway import Handler, Session
 from dars.protocol import INPUT_SAMPLE_RATE
 from dars.scheduler import JobHandle
+
+log = logging.getLogger(__name__)
 
 SYSTEM_PROMPT = (
     "You are a spoken assistant. Reply in one or two short, plain sentences. No lists, no markdown."
@@ -233,6 +236,12 @@ class VoiceHandler(Handler):
                 self.history.append({"role": "user", "content": text})
                 self.history.append({"role": "assistant", "content": reply.strip()})
             await self._done(play, rec.outcome)
+        except ConnectionClosed:
+            pass
+        except Exception:
+            log.exception("turn %s failed", turn_id)
+            with contextlib.suppress(ConnectionClosed):
+                await self._done(play, "failed")
         finally:
             if self.playback is play:
                 self.playback = None

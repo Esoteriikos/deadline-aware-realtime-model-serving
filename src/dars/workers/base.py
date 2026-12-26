@@ -49,10 +49,15 @@ class Worker(ABC):
     ``name`` is the resource the worker occupies. Two workers with the same
     name share one queue; the scheduler runs ``slots`` steps on a resource at
     once (one, for a model that owns a GPU).
+
+    A step cannot be interrupted from outside. One that exceeds
+    ``step_timeout_s`` fails its request, and its slot stays occupied until the
+    step returns. While every slot is stuck, new requests fail at once.
     """
 
     name: str = "worker"
     slots: int = 1
+    step_timeout_s: float = 20.0  # a step that takes longer has hung
 
     def estimate_step_seconds(self, inputs: dict[str, Any]) -> float:
         """Expected compute time of one step, used to compute slack."""
