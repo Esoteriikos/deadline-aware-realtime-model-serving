@@ -48,6 +48,7 @@ class JobHandle:
     def __init__(self, job: _Job) -> None:
         self._job = job
         self.outputs: asyncio.Queue[Any] = asyncio.Queue()
+        self.answered: asyncio.Event = asyncio.Event()  # first output, or the end without one
         self.finished: asyncio.Event = asyncio.Event()
 
     @property
@@ -341,6 +342,7 @@ class Scheduler:
         if job in res.jobs:
             res.jobs.remove(job)
         job.handle.outputs.put_nowait(_END)
+        job.handle.answered.set()
         job.handle.finished.set()
         if job.gen is not None and not job.running:
             aclose = getattr(job.gen, "aclose", None)
@@ -402,6 +404,7 @@ class Scheduler:
                 self._finish(job, "cancelled")
                 return
             job.handle.outputs.put_nowait(out)
+            job.handle.answered.set()
         finally:
             job.running = False
 

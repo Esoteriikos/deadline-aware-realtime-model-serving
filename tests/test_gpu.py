@@ -45,6 +45,23 @@ async def test_vllm_replies():
         await worker.close()
 
 
+async def test_two_vllm_engines_share_the_device():
+    pytest.importorskip("vllm")
+    from dars.workers.llm import VLLMWorker
+
+    main = VLLMWorker(gpu_memory_utilization=0.4)
+    small = VLLMWorker("Qwen/Qwen2.5-0.5B-Instruct", gpu_memory_utilization=0.15, name="llm-small")
+    try:
+        await main.warmup()
+        await small.warmup()
+        inputs = {"messages": [{"role": "user", "content": "Say hello."}], "max_tokens": 16}
+        for worker in (main, small):
+            assert "".join(await outputs(worker, inputs)).strip()
+    finally:
+        await small.close()
+        await main.close()
+
+
 async def test_smolvla_returns_a_chunk_of_actions():
     pytest.importorskip("lerobot")
     from dars.workers.policy import SmolVLAWorker
