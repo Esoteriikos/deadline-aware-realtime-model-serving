@@ -328,6 +328,7 @@ class Scheduler:
             return
         now = self.clock.now()
         job.record.detail.setdefault("cancel_requested", now)
+        job.record.detail.setdefault("cancel_reason", reason)
         if not self.honor_cancel:
             job.record.detail["cancel_ignored"] = True
             return
