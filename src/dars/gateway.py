@@ -124,39 +124,6 @@ class Handler:
         self.session.scheduler.cancel_session(self.session.id, "disconnect")
 
 
-class FakeHandler(Handler):
-    """Text in, deterministic tokens out through the fake worker.
-
-    One token per word of input, each costing one fake step. Used by the
-    gateway tests and by the load generator when no model is wanted.
-    """
-
-    resource = "fake"
-
-    async def on_text(self, text: str) -> None:
-        words = text.split() or ["."]
-        inputs = {
-            "steps": len(words),
-            "label": "tok",
-            **{k: v for k, v in self.session.options.options.items() if k == "step_seconds"},
-        }
-        handle = self.session.submit(
-            "fake", self.resource, inputs, self.session.budget("fake", 1000.0)
-        )
-        async for i, _ in _aenumerate(handle):
-            await self.session.send({"type": "token", "text": words[i], "request": handle.id})
-        record = await handle.wait()
-        await self.session.send_record(record)
-        await self.session.send({"type": "done", "request": handle.id})
-
-
-async def _aenumerate(it):
-    i = 0
-    async for item in it:
-        yield i, item
-        i += 1
-
-
 HandlerFactory = Callable[[Session], Handler]
 
 
@@ -164,7 +131,7 @@ def default_handlers() -> dict[str, HandlerFactory]:
     """Every mode this build knows. Imported lazily to avoid import cycles."""
     from dars.voice.pipeline import VoiceHandler
 
-    handlers: dict[str, HandlerFactory] = {"fake": FakeHandler, "voice": VoiceHandler}
+    handlers: dict[str, HandlerFactory] = {"voice": VoiceHandler}
     try:
         from dars.robot.control import RobotHandler
     except ImportError:
@@ -182,7 +149,7 @@ class Gateway:
         host: str = "127.0.0.1",
         port: int = 8765,
         input_sample_rate: int = protocol.INPUT_SAMPLE_RATE,
-        output_sample_rate: int = 22050,
+        output_sample_rate: int | None = None,
     ) -> None:
         self.scheduler = scheduler
         self.handlers: dict[str, HandlerFactory] = default_handlers()
@@ -191,6 +158,9 @@ class Gateway:
         self.host = host
         self.port = port
         self.input_sample_rate = input_sample_rate
+        if output_sample_rate is None:
+            tts = scheduler.resources.get("tts")
+            output_sample_rate = getattr(tts.workers[0], "sample_rate", 24000) if tts else 24000
         self.output_sample_rate = output_sample_rate
         self.server: Server | None = None
         self.sessions: dict[str, Session] = {}

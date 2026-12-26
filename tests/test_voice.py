@@ -1,4 +1,4 @@
-"""Voice path with fake speech workers: turns, streaming audio, barge-in."""
+"""Voice path with speech worker doubles: turns, streaming audio, barge-in."""
 
 from __future__ import annotations
 
@@ -11,7 +11,7 @@ from dars.client import Connection
 from dars.gateway import Gateway
 from dars.protocol import StartOptions
 from dars.scheduler import Scheduler
-from dars.workers.fake_voice import FakeLLM, FakeSTT, FakeTTS
+from tests.doubles import DoubleLLM, DoubleSTT, DoubleTTS
 
 RATE = 16000
 FRAME = tone(0.02, RATE)
@@ -25,7 +25,7 @@ def frames(pcm: bytes, frame_s: float = 0.02) -> list[bytes]:
 
 @pytest.fixture
 async def gateway():
-    workers = [FakeSTT(), FakeLLM(step_seconds=0.01), FakeTTS(step_seconds=0.01)]
+    workers = [DoubleSTT(), DoubleLLM(step_seconds=0.01), DoubleTTS(step_seconds=0.01)]
     g = Gateway(Scheduler(workers), port=0)
     async with g:
         yield g
@@ -62,12 +62,12 @@ def by_type(frames_, kind):
 
 
 async def test_audio_turn_streams_transcript_tokens_and_audio(gateway: Gateway):
-    opts = StartOptions(mode="voice", deadline_ms=1500, options={"text_hint": "what time is it"})
+    opts = StartOptions(mode="voice", deadline_ms=1500)
     async with Connection(gateway.url, opts) as c:
         await speak(c, tone(0.5) + silence(0.5))
         got = await c.collect_until_done(timeout=10)
     transcript = by_type(got, "transcript")
-    assert transcript[-1]["final"] is True and transcript[-1]["text"] == "what time is it"
+    assert transcript[-1]["final"] is True and transcript[-1]["text"] == "hello there"
     tokens = "".join(f["text"] for f in by_type(got, "token"))
     assert tokens.startswith("I heard you.")
     audio = b"".join(f for f in got if isinstance(f, bytes))
@@ -106,10 +106,9 @@ async def test_end_frame_forces_the_turn(gateway: Gateway):
 
 
 async def test_barge_in_cancels_output_quickly_and_starts_a_new_turn(gateway: Gateway):
-    # Slow fake TTS so the reply is still playing when the user speaks again.
+    # Slow the TTS double so the reply is still playing when the user speaks again.
     gateway.scheduler.resources["tts"].workers[0].step_seconds = 0.05
-    opts = StartOptions(mode="voice", options={"text_hint": "first"})
-    async with Connection(gateway.url, opts) as c:
+    async with Connection(gateway.url, StartOptions(mode="voice")) as c:
         await speak(c, tone(0.4) + silence(0.5))
         got = []
         # Wait for the reply to start playing.

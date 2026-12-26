@@ -5,7 +5,7 @@ Text frames are JSON objects with a ``type``. Binary frames are raw audio:
 
 Client to gateway::
 
-    {"type": "start", "mode": "fake|voice|robot", "deadline_ms": 1500,
+    {"type": "start", "mode": "voice|robot", "deadline_ms": 1500,
      "budgets_ms": {"stt": 300, "llm": 500, "tts": 200}, "session": "optional"}
     {"type": "text", "text": "..."}          a typed utterance
     {"type": "obs", "values": [...], "t": 0.0} a robot observation
@@ -38,7 +38,7 @@ INPUT_SAMPLE_RATE = 16000
 
 @dataclass
 class StartOptions:
-    mode: str = "fake"
+    mode: str = "voice"
     deadline_ms: float = 1500.0
     budgets_ms: dict[str, float] = field(default_factory=dict)
     session: str | None = None
@@ -48,7 +48,7 @@ class StartOptions:
     def from_frame(cls, frame: dict[str, Any]) -> StartOptions:
         known = {"type", "mode", "deadline_ms", "budgets_ms", "session"}
         return cls(
-            mode=str(frame.get("mode", "fake")),
+            mode=str(frame.get("mode", "voice")),
             deadline_ms=float(frame.get("deadline_ms", 1500.0)),
             budgets_ms={k: float(v) for k, v in dict(frame.get("budgets_ms", {})).items()},
             session=frame.get("session"),

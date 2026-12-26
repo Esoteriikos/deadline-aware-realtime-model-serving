@@ -123,17 +123,20 @@ class _Job:
             budget=budget,
         )
         self.step_estimate = max(0.0, worker.estimate_step_seconds(inputs))
+        self.first_estimate = max(0.0, worker.estimate_first_step_seconds(inputs))
         self.steps_estimate = worker.estimate_steps(inputs)
         self.handle = JobHandle(self)
 
     def remaining_estimate(self) -> float:
-        if self.pace is not None and self.record.first_output is not None:
-            # Streaming at a pace: what matters is the next step.
-            return self.step_estimate
+        started = self.record.first_output is not None
+        if self.deadline_on == "first_output" or (self.pace is not None and started):
+            # Judged one output at a time: what matters is the next step.
+            return self.step_estimate if started else self.first_estimate
         if self.steps_estimate is None:
-            return self.step_estimate
-        left = max(1, self.steps_estimate - self.record.steps)
-        return left * self.step_estimate
+            return self.step_estimate if started else self.first_estimate
+        if not started:
+            return self.first_estimate + max(0, self.steps_estimate - 1) * self.step_estimate
+        return max(1, self.steps_estimate - self.record.steps) * self.step_estimate
 
     def effective_deadline(self) -> float:
         """Deadline of the next step.
@@ -163,7 +166,6 @@ class _Resource:
         self.jobs: list[_Job] = []
         self.wake = asyncio.Event()
         self.tasks: list[asyncio.Task[None]] = []
-        self.last_job: _Job | None = None
 
     def live_jobs(self) -> list[_Job]:
         return [j for j in self.jobs if not j.finished]
@@ -205,7 +207,7 @@ class Scheduler:
             for w in r.workers:
                 await w.warmup()
             for slot in range(r.slots):
-                r.tasks.append(asyncio.create_task(self._run_resource(r), name=f"{r.name}[{slot}]"))
+                r.tasks.append(asyncio.create_task(self._run_slot(r), name=f"{r.name}[{slot}]"))
 
     async def stop(self) -> None:
         for r in self.resources.values():
@@ -219,6 +221,8 @@ class Scheduler:
                 except (asyncio.CancelledError, Exception):
                     pass
             r.tasks.clear()
+            for w in r.workers:
+                await w.close()
         self._started = False
 
     async def __aenter__(self) -> Scheduler:
@@ -260,7 +264,7 @@ class Scheduler:
             session_id,
             stage,
             resource,
-            inputs,
+            {**inputs, "deadline": deadline},
             deadline,
             budget,
             seq,
@@ -280,11 +284,8 @@ class Scheduler:
                 for j in res.live_jobs()
                 if j is not job and j.key(self.order) <= job.key(self.order)
             )
-            # A streaming stage is judged on its first output, so admit it on
-            # the cost of one step; the rest is paced.
-            estimate = (
-                job.step_estimate if deadline_on == "first_output" else job.remaining_estimate()
-            )
+            ahead /= res.slots  # slots drain the queue side by side
+            estimate = job.remaining_estimate()
             job.record.detail["admission"] = {"ahead_s": ahead, "estimate_s": estimate}
             if now + ahead + estimate > deadline:
                 self._finish(job, "rejected")
@@ -354,16 +355,17 @@ class Scheduler:
                 continue
             return job
 
-    async def _run_resource(self, res: _Resource) -> None:
+    async def _run_slot(self, res: _Resource) -> None:
+        last: _Job | None = None
         while True:
             job = self._pick(res)
             if job is None:
                 res.wake.clear()
                 await res.wake.wait()
                 continue
-            if job.gen is not None and res.last_job is not job:
-                job.record.preemptions += 1
-            res.last_job = job
+            if last is not None and last is not job and not last.finished and res.slots == 1:
+                last.record.preemptions += 1
+            last = job
             await self._step(job)
 
     async def _step(self, job: _Job) -> None:

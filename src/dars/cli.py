@@ -23,12 +23,7 @@ def build_parser() -> argparse.ArgumentParser:
     serve.add_argument("--host", default="127.0.0.1")
     serve.add_argument("--port", type=int, default=8765)
     add_scheduler_args(serve)
-    serve.add_argument(
-        "--workers",
-        default="fake",
-        choices=["fake", "cpu"],
-        help="fake: deterministic workers; cpu: real speech, language and policy models",
-    )
+    add_worker_args(serve)
     serve.add_argument("--trace", default=None, help="write the trace JSON here on exit")
     serve.set_defaults(func=cmd_serve)
 
@@ -41,7 +36,6 @@ def build_parser() -> argparse.ArgumentParser:
     talk.add_argument("--interrupt-after", type=float, default=0.3, help="seconds into reply")
     talk.add_argument("--deadline-ms", type=float, default=1500.0)
     talk.add_argument("--budget", action="append", default=[], help="stage=ms, repeatable")
-    talk.add_argument("--text-hint", default=None, help="what the fake STT should 'hear'")
     talk.add_argument("--max-tokens", type=int, default=48)
     talk.set_defaults(func=cmd_talk)
     return parser
@@ -69,26 +63,52 @@ def make_scheduler(args: argparse.Namespace, workers):
     )
 
 
-def make_workers(kind: str):
-    from dars.workers.fake import FakeWorker
-    from dars.workers.fake_voice import FakeLLM, FakeSTT, FakeTTS
+WORKER_NAMES = ("stt", "llm", "tts", "policy")
 
-    if kind == "fake":
-        return [
-            FakeWorker("fake", step_seconds=0.02),
-            FakeSTT(),
-            FakeLLM(step_seconds=0.02),
-            FakeTTS(step_seconds=0.03),
-            FakeWorker("policy", step_seconds=0.03, default_steps=1),
-        ]
-    raise SystemExit(f"workers {kind!r} are not available yet")
+
+def add_worker_args(p: argparse.ArgumentParser) -> None:
+    p.add_argument(
+        "--workers",
+        default="stt,llm,tts",
+        help="comma-separated models to load: stt, llm, tts, policy",
+    )
+    p.add_argument("--stt-model", default="small", help="faster-whisper model size or path")
+    p.add_argument("--llm-model", default="Qwen/Qwen2.5-1.5B-Instruct")
+    p.add_argument("--llm-memory", type=float, default=0.5, help="GPU fraction given to vLLM")
+    p.add_argument("--tts-voice", default="af_heart", help="Kokoro voice")
+    p.add_argument("--policy", default="lerobot/smolvla_base", help="SmolVLA checkpoint")
+    p.add_argument("--device", default="cuda", help="device for speech and policy models")
+
+
+def make_workers(args: argparse.Namespace) -> list:
+    """Build the requested workers. Model libraries are imported at warmup."""
+    from dars.workers.llm import VLLMWorker
+    from dars.workers.policy import SmolVLAWorker
+    from dars.workers.stt import WhisperWorker
+    from dars.workers.tts import KokoroWorker
+
+    build = {
+        "stt": lambda: WhisperWorker(args.stt_model, device=args.device.split(":")[0]),
+        "llm": lambda: VLLMWorker(
+            args.llm_model,
+            gpu_memory_utilization=args.llm_memory,
+            priority=args.order == "slack",
+        ),
+        "tts": lambda: KokoroWorker(args.tts_voice, device=args.device),
+        "policy": lambda: SmolVLAWorker(args.policy, device=args.device),
+    }
+    names = [n.strip() for n in args.workers.split(",") if n.strip()]
+    unknown = sorted(set(names) - set(build))
+    if unknown:
+        raise SystemExit(f"unknown workers: {', '.join(unknown)} (choose from {WORKER_NAMES})")
+    return [build[n]() for n in names]
 
 
 def cmd_serve(args: argparse.Namespace) -> int:
     from dars.gateway import Gateway
 
     async def run() -> None:
-        scheduler = make_scheduler(args, make_workers(args.workers))
+        scheduler = make_scheduler(args, make_workers(args))
         gateway = Gateway(scheduler, host=args.host, port=args.port)
         async with gateway:
             print(f"dars gateway listening on {gateway.url} (workers={args.workers})", flush=True)
@@ -120,8 +140,7 @@ def cmd_talk(args: argparse.Namespace) -> int:
         mode="voice",
         deadline_ms=args.deadline_ms,
         budgets_ms=budgets,
-        options={"max_tokens": args.max_tokens}
-        | ({"text_hint": args.text_hint} if args.text_hint else {}),
+        options={"max_tokens": args.max_tokens},
     )
     utterances = [load_utterance(u) for u in args.utterances]
     printed = {"tokens": False}
