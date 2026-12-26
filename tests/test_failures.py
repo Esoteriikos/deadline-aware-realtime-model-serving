@@ -33,11 +33,15 @@ class HangsOnce(StepWorker):
         super().__init__(**kw)
         self.step_timeout_s = 0.15
         self.release = asyncio.Event()
+        self.closed = 0
 
     async def run(self, inputs, cancel):
-        await self.release.wait()
-        async for out in super().run(inputs, cancel):
-            yield out
+        try:
+            await self.release.wait()
+            async for out in super().run(inputs, cancel):
+                yield out
+        finally:
+            self.closed += 1
 
 
 async def test_hung_model_fails_its_requests_at_once_and_recovers():
@@ -52,6 +56,7 @@ async def test_hung_model_fails_its_requests_at_once_and_recovers():
         assert later.outcome == "failed", "refused without waiting"
         worker.release.set()
         await asyncio.sleep(0.05)
+        assert worker.closed == 1, "its generator was closed, which frees what it held"
         assert (await s.submit("s", "x", "step", {}, deadline=soon).wait()).outcome == "done"
 
 
