@@ -175,14 +175,18 @@ def browser() -> Iterator[Any]:
         asyncio.set_event_loop_policy(policy)
 
 
-def save_picture(
-    page: str, path: str | Path, view: str = "", size: tuple[int, int] = (1280, 660)
-) -> None:
-    """A PNG of an exported page. ``view`` is what follows ``#`` in the viewer's address."""
+def save_picture(page: str, path: str | Path, view: str = "", width: int = 1280) -> None:
+    """A PNG of an exported page, tall enough for every lane up to 1000 pixels.
+
+    ``view`` is what follows ``#`` in the viewer's address.
+    """
+    height = 660
     with TemporaryDirectory() as folder, browser() as b:
         file = Path(folder) / "page.html"
         file.write_text(page, encoding="utf-8")
-        tab = b.new_page(viewport={"width": size[0], "height": size[1]})
+        tab = b.new_page(viewport={"width": width, "height": height})
         tab.goto(f"{file.as_uri()}#{view.removeprefix('#')}")
         tab.wait_for_selector("#main:not([hidden])")
+        hidden = tab.eval_on_selector("#lanes", "e => e.scrollHeight - e.clientHeight")
+        tab.set_viewport_size({"width": width, "height": min(height + hidden, 1000)})
         tab.screenshot(path=str(path))

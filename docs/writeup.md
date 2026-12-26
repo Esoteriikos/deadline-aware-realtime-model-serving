@@ -50,7 +50,7 @@ Each row has a test in `tests/test_failures.py`, along with forty sessions that 
 
 `dars ui` shows a trace on one screen: when each request waited, ran and was due, what was dropped, cancelled or handed to the small model and why, how many requests were waiting, and for robots the arm's error below its plans.
 
-It also explains a number that averages hide. A plan covers 2.5 s, so six arms look safe as long as a round of six plans takes less than that. In the run shown in the README a round takes 1.5 s, and plans are already refused ([`results/viewer-robots.json`](../results/viewer-robots.json)). A plan that arrives late has fewer actions left, which gives the next request a shorter deadline, and the arm has to last on that remainder plus the 0.25 s it may hold. So by this reasoning a round may take about half of 2.75 s, not all of it.
+It also explains a number that averages hide. A plan covers 2.5 s, so six arms look safe as long as a round of six plans takes less than that. In the run shown in the README a round takes 1.5 s, and plans are already refused ([`results/viewer-overload.json`](../results/viewer-overload.json)). A plan that arrives late has fewer actions left, which gives the next request a shorter deadline, and the arm has to last on that remainder plus the 0.25 s it may hold. So by this reasoning a round may take about half of 2.75 s, not all of it.
 
 ## Measurements
 

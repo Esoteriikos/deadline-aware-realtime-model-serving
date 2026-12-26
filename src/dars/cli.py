@@ -72,6 +72,12 @@ def build_parser() -> argparse.ArgumentParser:
     )
     robot.add_argument("--task", default="Reach the red target.")
     robot.add_argument("--robots", type=int, default=1, help="how many at the same time")
+    robot.add_argument("--seed", type=int, default=0, help="where the first target starts")
+    robot.add_argument(
+        "--burst", type=int, default=0, help="this many more robots join for a while"
+    )
+    robot.add_argument("--burst-at", type=float, default=4.0, help="when they join, s")
+    robot.add_argument("--burst-seconds", type=float, default=3.0, help="how long they stay")
     robot.add_argument("--trace", default=None, help="write plans and arm error as a trace JSON")
     robot.add_argument(
         "--planner",
@@ -398,22 +404,30 @@ def cmd_robot(args: argparse.Namespace) -> int:
             else f"Planner: the policy served at {args.url}."
         )
     )
+    if args.burst:
+        log.meta["about"] += (
+            f" Burst: {args.burst} more arms join after {args.burst_at:g} s"
+            f" for {args.burst_seconds:g} s."
+        )
 
     async def drive(url: str, robot: int) -> None:
+        """One arm. Those past ``--robots`` are the burst: they join late and leave early."""
+        guest = robot - args.robots
         arm = ReachArm()
         try:
-            await asyncio.sleep(robot * 0.07)  # robots do not start in step
-            for episode in range(args.episodes):
-                seed = robot + episode * args.robots
-                options = StartOptions(
-                    mode="robot", session=f"robot-{seed + 1}", options={"task": args.task}
-                )
+            # Robots do not start in step.
+            await asyncio.sleep(robot * 0.07 if guest < 0 else args.burst_at + guest * 0.07)
+            for episode in range(args.episodes if guest < 0 else 1):
+                number = robot + episode * args.robots
+                seed = args.seed + (number if guest < 0 else 1000 + guest)
+                name = f"robot-{number + 1}" if guest < 0 else f"burst-{guest + 1}"
+                options = StartOptions(mode="robot", session=name, options={"task": args.task})
                 async with Connection(url, options) as c:
                     r = await run_episode(
                         c,
                         arm,
                         seed=seed,
-                        seconds=args.seconds,
+                        seconds=args.seconds if guest < 0 else args.burst_seconds,
                         planning=args.planning,
                         cameras=not ik,
                         scene=ik,
@@ -437,7 +451,7 @@ def cmd_robot(args: argparse.Namespace) -> int:
                 planner = PaddedWorker(IKPlanner())
                 planner.latency_s = args.latency / 1000.0
                 url = (await stack.enter_async_context(Gateway(Scheduler([planner]), port=0))).url
-            await asyncio.gather(*(drive(url, i) for i in range(args.robots)))
+            await asyncio.gather(*(drive(url, i) for i in range(args.robots + args.burst)))
 
     asyncio.run(run())
     if args.trace:
