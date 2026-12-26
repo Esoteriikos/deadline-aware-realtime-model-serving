@@ -47,9 +47,6 @@ class Connection:
         assert self.ws is not None
         await self.ws.send(pcm)
 
-    async def send_obs(self, values: list[float], t: float | None = None) -> None:
-        await self.send({"type": "obs", "values": list(values), "t": t})
-
     async def cancel(self) -> None:
         await self.send({"type": "cancel"})
 

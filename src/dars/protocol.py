@@ -8,7 +8,8 @@ Client to gateway::
     {"type": "start", "mode": "voice|robot", "deadline_ms": 1500,
      "budgets_ms": {"stt": 300, "llm": 500, "tts": 200}, "session": "optional"}
     {"type": "text", "text": "..."}          a typed utterance
-    {"type": "obs", "values": [...], "t": 0.0} a robot observation
+    {"type": "obs", "tick": 7, "values": [...], "budget_ms": 400,
+     "images": {"camera1": {"shape": [256, 256, 3], "data": "<base64>"}}}
     {"type": "cancel"}                        interrupt whatever is being produced
     {"type": "end"}                           no more input for this utterance
     <binary>                                  audio from the microphone
@@ -18,7 +19,7 @@ Gateway to client::
     {"type": "ready", "session": "...", "sample_rate": 16000, "output_sample_rate": 22050}
     {"type": "token", "text": "...", "request": "..."}
     {"type": "transcript", "text": "...", "request": "...", "final": true}
-    {"type": "action", "values": [[...], ...], "request": "..."}
+    {"type": "action", "tick": 7, "values": [[...], ...], "request": "..."}
     {"type": "audio_start", "request": "..."}   followed by binary PCM chunks
     {"type": "audio_end", "request": "..."}
     {"type": "stage", "record": {...}}         a finished StageRecord
