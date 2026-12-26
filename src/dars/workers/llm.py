@@ -21,6 +21,8 @@ from dars.workers.base import CancelToken, Worker, WorkerError
 
 
 class VLLMWorker(Worker):
+    step_timeout_s = 60.0  # the first token includes the wait in vLLM's own queue
+
     def __init__(
         self,
         model: str = "Qwen/Qwen2.5-1.5B-Instruct",

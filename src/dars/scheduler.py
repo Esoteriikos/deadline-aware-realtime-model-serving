@@ -28,7 +28,7 @@ from __future__ import annotations
 import asyncio
 import itertools
 import logging
-from collections.abc import AsyncIterator, Iterable
+from collections.abc import AsyncIterator, Awaitable, Iterable
 from typing import Any, Literal
 
 from dars.clock import Clock
@@ -448,9 +448,17 @@ class Scheduler:
                     self._fail(waiting, f"{job.resource} is not responding")
             await asyncio.wait([step])
             _swallow(step)
+            _swallow(await _settled(job.gen.aclose()))  # type: ignore[union-attr]
             log.warning("%s: responding again", job.resource)
         finally:
             res.stuck -= 1
+
+
+async def _settled(work: Awaitable[Any]) -> asyncio.Future[Any]:
+    """Wait for ``work`` to end, whether it succeeds or not."""
+    task = asyncio.ensure_future(work)
+    await asyncio.wait([task])
+    return task
 
 
 def _swallow(task: asyncio.Future[Any]) -> None:
