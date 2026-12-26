@@ -21,6 +21,7 @@ from dars.robot.handler import encode_image
 
 REACH_M = 0.03  # tip this close to the target counts as on target
 REACH_TICKS = 20  # for this many ticks in a row
+RETRY_TICKS = 3  # wait this long before asking again after a refusal
 
 Planning = Literal["single", "chunks", "early"]
 PLANNING: dict[Planning, str] = {
@@ -73,10 +74,11 @@ async def run_episode(
     ticks = round(seconds / arm.dt)
     now = 0  # next tick to run
     waiting_for: int | None = None
+    retry_at = 0
     used = 0
 
     async def receive() -> None:
-        nonlocal waiting_for, used
+        nonlocal waiting_for, used, retry_at
         async for frame in connection.frames():
             if not isinstance(frame, dict):
                 continue
@@ -84,6 +86,8 @@ async def run_episode(
                 used += buffer.push(frame["values"], int(frame["tick"]), now)
             elif frame["type"] == "done" and frame.get("tick") == waiting_for:
                 waiting_for = None
+                if frame["outcome"] in ("rejected", "failed"):
+                    retry_at = now + RETRY_TICKS
             elif frame["type"] == "error":
                 raise RuntimeError(frame["message"])
 
@@ -117,7 +121,7 @@ async def run_episode(
 
             left = buffer.remaining(tick)
             wanted = left == 0 or (planning == "early" and tick - last_request >= replan_every)
-            if waiting_for is None and wanted:
+            if waiting_for is None and wanted and tick >= retry_at:
                 if buffer.stopped_at is not None or not buffer.started:
                     budget_s = idle_budget_s
                 else:

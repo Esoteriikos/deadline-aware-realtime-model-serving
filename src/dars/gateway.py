@@ -84,6 +84,7 @@ class Session:
         pace: float | None = None,
         deadline_on: str = "end",
         droppable: bool = True,
+        expires: bool = False,
     ) -> JobHandle:
         """Submit a stage whose deadline is ``budget_s`` from now."""
         now = self.clock.now()
@@ -98,6 +99,7 @@ class Session:
             pace=pace,
             deadline_on=deadline_on,  # type: ignore[arg-type]
             droppable=droppable,
+            expires=expires,
         )
 
 
