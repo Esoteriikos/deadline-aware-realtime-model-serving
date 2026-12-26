@@ -29,6 +29,7 @@ COLUMNS = [
     "on target %",
     "mean error cm",
     "safe stops",
+    "stopped %",
     "held %",
     "late ticks %",
 ]
@@ -138,6 +139,7 @@ def summarize(results: list[EpisodeResult]) -> dict[str, Any]:
         "on target %": round(100 * sum(r.on_target for r in results) / n, 1),
         "mean error cm": round(100 * sum(r.mean_error_m for r in results) / n, 2),
         "safe stops": sum(r.safe_stops for r in results),
+        "stopped %": round(100 * sum(r.stopped_ticks for r in results) / ticks, 1),
         "held %": round(100 * sum(r.held_ticks for r in results) / ticks, 1),
         "late ticks %": round(100 * sum(r.late_ticks for r in results) / ticks, 1),
         "network p50 ms": percentile(network, 0.5),

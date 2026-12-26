@@ -17,6 +17,7 @@ import asyncio
 import contextlib
 import math
 import random
+import time
 from dataclasses import dataclass
 from urllib.parse import urlsplit
 
@@ -99,13 +100,14 @@ class Link:
             self.tasks.discard(task)
 
     async def _one_way(self, reader: asyncio.StreamReader, writer: asyncio.StreamWriter) -> None:
-        clock = asyncio.get_running_loop().time
+        clock = time.perf_counter  # asyncio's own clock moves in 15 ms steps on Windows
         queue: asyncio.Queue[tuple[float, bytes]] = asyncio.Queue()
 
         async def deliver() -> None:
             while True:
                 arrives, data = await queue.get()
-                await asyncio.sleep(max(0.0, arrives - clock()))
+                while (left := arrives - clock()) > 0:  # a sleep may end a little early
+                    await asyncio.sleep(left)
                 if not data:
                     with contextlib.suppress(OSError):
                         writer.write_eof()
