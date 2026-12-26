@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import os
 import platform
 import subprocess
 import sys
@@ -40,6 +41,8 @@ def describe_run() -> dict[str, Any]:
         "uncommitted_changes": bool(_git("status", "--porcelain")),
         "gpus": gpus,
         "platform": platform.platform(),
+        "processor": f"{platform.machine()}, {os.cpu_count()} cores",
+        "runner": os.environ.get("RUNNER_ENVIRONMENT") and "GitHub Actions",
         "python": platform.python_version(),
         "versions": versions,
     }

@@ -56,7 +56,12 @@ def build_parser() -> argparse.ArgumentParser:
     robot.add_argument("--url", default="ws://127.0.0.1:8790")
     robot.add_argument("--episodes", type=int, default=1)
     robot.add_argument("--seconds", type=float, default=8.0)
-    robot.add_argument("--no-chunking", action="store_true", help="one policy call per action")
+    robot.add_argument(
+        "--planning",
+        default="early",
+        choices=["single", "chunks", "early"],
+        help="single: one call per action; chunks: next plan when empty; early: before that",
+    )
     robot.add_argument("--task", default="Reach the red target.")
     robot.set_defaults(func=cmd_robot)
 
@@ -83,12 +88,22 @@ def build_parser() -> argparse.ArgumentParser:
 
     arm = sub.add_parser("compare-robot", help="task success as policy latency rises")
     arm.add_argument("--latencies", type=_ints, default=[20, 50, 100, 200, 350, 500], help="ms")
-    arm.add_argument("--episodes", type=int, default=20, help="per latency and mode")
+    arm.add_argument("--episodes", type=int, default=20, help="per latency and way of planning")
+    add_planner_arg(arm)
     arm.add_argument("--task", default="Reach the red target.")
     arm.add_argument("--out", default="results/robot.json")
     add_worker_args(arm)
     arm.set_defaults(func=cmd_compare_robot, order="slack", workers="policy")
     return parser
+
+
+def add_planner_arg(p: argparse.ArgumentParser) -> None:
+    p.add_argument(
+        "--planner",
+        default="smolvla",
+        choices=["smolvla", "ik"],
+        help="ik: inverse kinematics that is told where the target is, no cameras",
+    )
 
 
 def _ints(text: str) -> list[int]:
@@ -285,7 +300,7 @@ def cmd_robot(args: argparse.Namespace) -> int:
             for seed in range(args.episodes):
                 async with Connection(args.url, options) as c:
                     r = await run_episode(
-                        c, arm, seed=seed, seconds=args.seconds, chunking=not args.no_chunking
+                        c, arm, seed=seed, seconds=args.seconds, planning=args.planning
                     )
                 print(
                     f"episode {seed}: {'reached' if r.success else 'missed'}, "
@@ -349,11 +364,24 @@ def cmd_compare_robot(args: argparse.Namespace) -> int:
     from dars.compare.common import markdown, write_results
     from dars.compare.robot import COLUMNS, compare
 
-    (policy,) = make_workers(args)
+    if args.planner == "ik":
+        from dars.robot.expert import IKPlanner
+
+        planners = [IKPlanner() for _ in range(10)]  # episodes side by side, one planner each
+    else:
+        planners = make_workers(args)
     rows, episodes = asyncio.run(
-        compare(policy, args.latencies, args.episodes, task=args.task, report=print)
+        compare(
+            planners,
+            args.latencies,
+            args.episodes,
+            task=args.task,
+            cameras=args.planner != "ik",
+            report=print,
+        )
     )
-    write_results(args.out, rows, policy=args.policy, episodes=episodes)
+    planner = args.policy if args.planner == "smolvla" else args.planner
+    write_results(args.out, rows, planner=planner, episodes=episodes)
     print(markdown(rows, COLUMNS))
     print(f"written to {args.out}")
     return 0
