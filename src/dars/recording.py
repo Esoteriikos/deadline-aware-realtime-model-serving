@@ -18,7 +18,7 @@ from pathlib import Path
 from typing import Any
 
 from dars.client import Connection
-from dars.protocol import StartOptions
+from dars.protocol import StartOptions, turn_of
 from dars.trace import Event, StageRecord, Trace
 
 
@@ -62,7 +62,7 @@ class Replay:
 
     session_id: str = ""
     transcripts: list[str] = field(default_factory=list)
-    replies: list[str] = field(default_factory=list)  # one per turn
+    replies: list[str] = field(default_factory=list)  # one per turn, in the order they ended
     records: list[StageRecord] = field(default_factory=list)
     events: list[Event] = field(default_factory=list)
     audio_bytes: int = 0
@@ -96,7 +96,7 @@ async def replay(
 
         async def receive() -> None:
             nonlocal turns_started
-            reply = ""
+            replies: dict[str, str] = {}  # by turn: an old turn can end after a new one began
             while True:
                 if sent_all.is_set() and result.turns_done >= turns_started:
                     return
@@ -109,7 +109,8 @@ async def replay(
                     continue
                 kind = frame["type"]
                 if kind == "token":
-                    reply += frame["text"]
+                    turn = turn_of(frame["request"])
+                    replies[turn] = replies.get(turn, "") + frame["text"]
                 elif kind == "transcript" and frame.get("final"):
                     result.transcripts.append(frame["text"])
                 elif kind == "stage":
@@ -121,8 +122,7 @@ async def replay(
                 elif kind == "done":
                     result.turns_done += 1
                     result.interrupted.append(bool(frame.get("cancelled")))
-                    result.replies.append(reply)
-                    reply = ""
+                    result.replies.append(replies.pop(turn_of(frame["request"]), ""))
                 elif kind == "error":
                     raise RuntimeError(frame["message"])
 

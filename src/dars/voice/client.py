@@ -13,11 +13,10 @@ import asyncio
 import time
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Any
 
 from dars.audio import duration_s, read_wav, silence, write_wav
 from dars.client import Connection
-from dars.protocol import INPUT_SAMPLE_RATE, StartOptions
+from dars.protocol import INPUT_SAMPLE_RATE, StartOptions, turn_of
 from dars.trace import Event, StageRecord, Trace
 from dars.viewer import table
 
@@ -31,6 +30,8 @@ class TurnResult:
     cancelled: bool = False
     first_audio_ms: float | None = None  # client-side: speech end sent -> first audio received
     audio: bytearray = field(default_factory=bytearray)
+    last_audio: float = 0.0
+    answered: asyncio.Event = field(default_factory=asyncio.Event, repr=False)
 
 
 @dataclass
@@ -60,17 +61,13 @@ async def talk(
     previous reply's first audio arrives, as interruptions.
     """
     result = TalkResult(turns=[], records=[], events=[])
-    state: dict[str, Any] = {
-        "speech_end_sent": None,
-        "first_audio": None,
-        "last_audio": None,
-        "interrupt_sent": None,
-        "interrupted_last_audio": None,
-        "dones": 0,
-    }
-    first_audio_event = asyncio.Event()
+    speech_end_sent = interrupt_sent = 0.0
+    turns: dict[str, TurnResult] = {}  # by turn id: an old turn can end after a new one began
+    # Set per utterance once its turn is heard or over, which is when the next one may start.
+    answered = [asyncio.Event() for _ in utterances]
 
     async def speak(pcm: bytes) -> None:
+        nonlocal speech_end_sent
         n = int(FRAME_S * INPUT_SAMPLE_RATE) * 2
         pace = FRAME_S / max(rate, 1e-6)
         next_t = time.perf_counter()
@@ -80,7 +77,7 @@ async def talk(
             delay = next_t - time.perf_counter()
             if delay > 0:
                 await asyncio.sleep(delay)
-        state["speech_end_sent"] = time.perf_counter()
+        speech_end_sent = time.perf_counter()
         tail = silence(0.5, INPUT_SAMPLE_RATE)
         for i in range(0, len(tail), n):
             await c.send_audio(tail[i : i + n])
@@ -90,67 +87,77 @@ async def talk(
                 await asyncio.sleep(delay)
 
     async def receive() -> None:
-        turn = TurnResult()
-        result.turns.append(turn)
-        while state["dones"] < len(utterances):
+        speaking = TurnResult()  # whose audio is arriving, as told by audio_start
+        over = 0
+        while over < len(utterances):
             frame = await c.recv(timeout=120)
             if on_frame is not None:
                 on_frame(frame)
             now = time.perf_counter()
             if isinstance(frame, bytes):
-                turn.audio.extend(frame)
-                state["last_audio"] = now
-                if state["first_audio"] is None:
-                    state["first_audio"] = now
-                    if state["speech_end_sent"] is not None:
-                        turn.first_audio_ms = (now - state["speech_end_sent"]) * 1000.0
-                    first_audio_event.set()
+                speaking.audio.extend(frame)
+                speaking.last_audio = now
+                if speaking.first_audio_ms is None:
+                    speaking.first_audio_ms = (now - speech_end_sent) * 1000.0
+                    speaking.answered.set()
                 continue
             kind = frame["type"]
-            if kind == "transcript" and frame.get("final"):
-                turn.transcript = frame["text"]
-            elif kind == "token":
-                turn.reply += frame["text"]
-            elif kind == "stage":
-                result.records.append(StageRecord(**frame["record"]))
-            elif kind == "event":
+            if kind == "event":
                 detail = {k: v for k, v in frame.items() if k not in ("type", "kind", "t")}
                 result.events.append(Event(frame["t"], c.session_id, frame["kind"], detail))
-                if frame["kind"] == "barge_in":
-                    result.barge_in_server_ms = frame.get("latency_ms")
-            elif kind == "done":
-                turn.cancelled = bool(frame.get("cancelled"))
-                if turn.cancelled:
-                    state["interrupted_last_audio"] = state["last_audio"]
-                state["dones"] += 1
-                if state["dones"] < len(utterances):
+                if frame["kind"] == "turn_start":
                     turn = TurnResult()
+                    if len(result.turns) < len(answered):
+                        turn.answered = answered[len(result.turns)]
+                    turns[frame["turn"]] = turn
                     result.turns.append(turn)
-                    state["first_audio"] = None
-                    first_audio_event.clear()
+                elif frame["kind"] == "barge_in":
+                    result.barge_in_server_ms = frame["latency_ms"]
+            elif kind == "stage":
+                result.records.append(StageRecord(**frame["record"]))
             elif kind == "error":
                 raise RuntimeError(frame["message"])
+            elif kind in ("transcript", "token", "audio_start", "done"):
+                turn = turns[turn_of(frame["request"])]
+                if kind == "transcript" and frame["final"]:
+                    turn.transcript = frame["text"]
+                elif kind == "token":
+                    turn.reply += frame["text"]
+                elif kind == "audio_start":
+                    speaking = turn
+                elif kind == "done":
+                    turn.cancelled = bool(frame.get("cancelled"))
+                    turn.answered.set()
+                    over += 1
 
-    async with Connection(url, options) as c:
-        result.output_rate = int(c.ready.get("output_sample_rate", 22050))
-        receiver = asyncio.create_task(receive())
+    async def send() -> None:
+        nonlocal speech_end_sent, interrupt_sent
         for i, utterance in enumerate(utterances):
             if i > 0:
-                await first_audio_event.wait()
+                await answered[i - 1].wait()
                 await asyncio.sleep(interrupt_after_s)
-                state["interrupt_sent"] = time.perf_counter()
+                interrupt_sent = time.perf_counter()
             if isinstance(utterance, str):
-                state["speech_end_sent"] = time.perf_counter()
+                speech_end_sent = time.perf_counter()
                 await c.send_text(utterance)
             else:
                 await speak(utterance)
-        await receiver
-    if state["interrupt_sent"] is not None:
+
+    async with Connection(url, options) as c:
+        result.output_rate = int(c.ready.get("output_sample_rate", 24000))
+        receiver, sender = asyncio.create_task(receive()), asyncio.create_task(send())
+        try:
+            await asyncio.wait({receiver, sender}, return_when=asyncio.FIRST_EXCEPTION)
+            for task in (receiver, sender):
+                if task.done():
+                    task.result()
+        finally:
+            receiver.cancel()
+            sender.cancel()
+    if len(result.turns) > 1 and result.barge_in_server_ms is not None:
         # Audio of the interrupted reply that still arrived after we started talking.
-        last = state["interrupted_last_audio"]
-        result.barge_in_client_ms = (
-            max(0.0, (last - state["interrupt_sent"]) * 1000.0) if last is not None else 0.0
-        )
+        last = result.turns[-2].last_audio
+        result.barge_in_client_ms = max(0.0, (last - interrupt_sent) * 1000.0)
     return result
 
 
