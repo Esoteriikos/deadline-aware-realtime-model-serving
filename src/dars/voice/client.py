@@ -19,6 +19,7 @@ from dars.audio import duration_s, read_wav, silence, write_wav
 from dars.client import Connection
 from dars.protocol import INPUT_SAMPLE_RATE, StartOptions
 from dars.trace import Event, StageRecord, Trace
+from dars.viewer import table
 
 FRAME_S = 0.02
 
@@ -177,22 +178,8 @@ def format_report(result: TalkResult) -> str:
             f"reply audio kept arriving for {result.barge_in_client_ms or 0:.0f} ms at the client"
         )
     lines.append("")
-    lines.append(f"{'stage':<22}{'wait':>8}{'first':>8}{'total':>8}{'budget':>8}  outcome")
-    for r in result.records:
-        wait = _ms(r.wait)
-        first = _ms(r.time_to_first_output)
-        total = _ms(None if r.ended is None else r.ended - r.submitted)
-        budget = _ms(r.budget)
-        met = "" if r.met is None else (" met" if r.met else " MISSED")
-        lines.append(
-            f"{r.request_id.split('/', 1)[-1]:<22}{wait:>8}{first:>8}{total:>8}{budget:>8}"
-            f"  {r.outcome}{met}"
-        )
+    lines.append(table(result.records))
     return "\n".join(lines)
-
-
-def _ms(x: float | None) -> str:
-    return "-" if x is None else f"{x * 1000:.0f}"
 
 
 def save_reply(result: TalkResult, path: str | Path) -> None:

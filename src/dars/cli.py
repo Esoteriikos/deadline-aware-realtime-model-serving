@@ -39,6 +39,12 @@ def build_parser() -> argparse.ArgumentParser:
     talk.add_argument("--max-tokens", type=int, default=48)
     talk.set_defaults(func=cmd_talk)
 
+    view = sub.add_parser("view", help="show where the time went in a trace")
+    view.add_argument("trace", help="trace JSON written by serve or talk")
+    view.add_argument("--html", default=None, help="write a timeline page here")
+    view.add_argument("--session", action="append", default=None, help="only this session")
+    view.set_defaults(func=cmd_view)
+
     robot = sub.add_parser("robot", help="run a MuJoCo arm against a running gateway")
     robot.add_argument("--url", default="ws://127.0.0.1:8790")
     robot.add_argument("--episodes", type=int, default=1)
@@ -183,6 +189,23 @@ def cmd_talk(args: argparse.Namespace) -> int:
     if args.trace:
         result.trace().save(args.trace)
         print(f"trace written to {args.trace}")
+    return 0
+
+
+def cmd_view(args: argparse.Namespace) -> int:
+    from pathlib import Path
+
+    from dars.trace import Trace
+    from dars.viewer import render_html, table
+
+    trace = Trace.load(args.trace)
+    if args.html:
+        Path(args.html).write_text(render_html(trace, args.session), encoding="utf-8")
+        print(f"timeline written to {args.html}")
+        return 0
+    for sid in args.session or dict.fromkeys(r.session_id for r in trace.records):
+        print(f"session {sid}")
+        print(table(trace.for_session(sid).records))
     return 0
 
 
