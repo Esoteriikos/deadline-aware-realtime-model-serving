@@ -247,13 +247,15 @@ class Scheduler:
         request_id: str | None = None,
         pace: float | None = None,
         deadline_on: Literal["end", "first_output"] = "end",
+        droppable: bool = True,
     ) -> JobHandle:
         """Queue work.
 
         ``deadline`` is absolute on the scheduler clock. With
         ``deadline_on="first_output"`` the deadline is met when the first
         output arrives in time (a streaming stage such as a language model);
-        ``pace`` then sets how often later steps are due.
+        ``pace`` then sets how often later steps are due. Admission never
+        refuses a job with ``droppable=False``: better late than missing.
         """
         if resource not in self.resources:
             raise KeyError(f"no worker for resource {resource!r}")
@@ -279,7 +281,7 @@ class Scheduler:
         job.record.detail["deadline_on"] = deadline_on
         self.trace.add_record(job.record)
         res.jobs.append(job)
-        if self.admission and self.order == "slack":
+        if self.admission and droppable and self.order == "slack":
             now = self.clock.now()
             ahead = sum(
                 j.remaining_estimate()

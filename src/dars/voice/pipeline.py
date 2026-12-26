@@ -253,6 +253,7 @@ class VoiceHandler(Handler):
             request_id=f"{turn_id}/tts{index}",
             pace=0.2,
             deadline_on="first_output",
+            droppable=False,  # a refused sentence would leave a hole in the reply
         )
 
     async def _pump_audio(

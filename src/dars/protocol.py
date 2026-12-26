@@ -85,3 +85,9 @@ def loads(text: str | bytes) -> dict[str, Any]:
     if not isinstance(frame, dict) or "type" not in frame:
         raise ValueError("frame must be a JSON object with a 'type'")
     return frame
+
+
+def turn_of(request: str) -> str:
+    """The turn a voice request belongs to: ``s1/t2/tts0`` and ``s1/t2`` give ``s1/t2``."""
+    head, _, tail = request.rpartition("/")
+    return request if tail[:1] == "t" and tail[1:].isdigit() else head
