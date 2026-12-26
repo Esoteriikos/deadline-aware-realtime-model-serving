@@ -2,6 +2,10 @@ import os
 
 import pytest
 
+from dars.clock import enable_precise_timing
+
+enable_precise_timing()
+
 
 def pytest_collection_modifyitems(config, items):
     if os.environ.get("DARS_RUN_SLOW") == "1":
