@@ -11,7 +11,9 @@ from __future__ import annotations
 import asyncio
 import contextlib
 import time
+from collections import deque
 from dataclasses import asdict, dataclass
+from statistics import median
 from typing import Any, Literal
 
 from dars.client import Connection
@@ -45,6 +47,7 @@ class EpisodeResult:
     plans_used: int
     plans_refused: int
     late_ticks: int  # control ticks that started more than half a period late
+    network_ms: float | None  # median time per request spent outside the gateway
 
     def to_dict(self) -> dict[str, Any]:
         return asdict(self)
@@ -60,12 +63,18 @@ async def run_episode(
     stop_after: int = 5,
     idle_budget_s: float = 2.0,
     cameras: bool = True,
+    scene: bool = False,
+    count_network: bool = True,
 ) -> EpisodeResult:
     """One episode. ``planning`` says how plans are used and when they are asked for.
 
     ``single`` uses the first action of a plan and asks again. ``chunks`` runs
     a whole plan, then asks for the next. ``early`` asks for the next plan
     every ``replan_every`` ticks while the current one still runs.
+
+    The gateway only sees a request once it has arrived. With ``count_network``
+    the budget sent along is shortened by the slowest of the last few round
+    trips, without the time the gateway itself reports.
     """
     arm.reset(seed)
     if cameras:
@@ -76,6 +85,9 @@ async def run_episode(
     waiting_for: int | None = None
     retry_at = 0
     used = 0
+    sent_at: dict[int, float] = {}  # by tick
+    recent: deque[float] = deque([0.0], maxlen=5)
+    network: list[float] = []
 
     async def receive() -> None:
         nonlocal waiting_for, used, retry_at
@@ -84,7 +96,12 @@ async def run_episode(
                 continue
             if frame["type"] == "action":
                 used += buffer.push(frame["values"], int(frame["tick"]), now)
-            elif frame["type"] == "done" and frame.get("tick") == waiting_for:
+            elif frame["type"] == "done" and frame["tick"] in sent_at:
+                outside = time.perf_counter() - sent_at.pop(frame["tick"]) - frame["seconds"]
+                recent.append(outside)
+                network.append(outside)
+                if frame["tick"] != waiting_for:
+                    continue
                 waiting_for = None
                 if frame["outcome"] in ("rejected", "failed"):
                     retry_at = now + RETRY_TICKS
@@ -130,12 +147,13 @@ async def run_episode(
                     "type": "obs",
                     "tick": tick,
                     "values": arm.state.tolist(),
-                    "budget_ms": budget_s * 1000.0,
+                    "budget_ms": (budget_s - max(recent) * count_network) * 1000.0,
                 }
                 if cameras:
                     obs["images"] = {k: encode_image(im) for k, im in arm.images().items()}
-                else:
+                if scene:
                     obs["scene"] = arm.scene()
+                sent_at[tick] = time.perf_counter()
                 await connection.send(obs)
                 waiting_for = last_request = tick
             arm.tick()
@@ -160,4 +178,5 @@ async def run_episode(
         plans_used=used,
         plans_refused=buffer.refused,
         late_ticks=late,
+        network_ms=1000 * median(network) if network else None,
     )

@@ -32,7 +32,7 @@ class DelayedIK(IKPlanner):
 async def episode(delay_s: float, policy_type=DelayedIK, **kw):
     async with Gateway(Scheduler([policy_type(delay_s)]), port=0) as g:
         async with Connection(g.url, StartOptions(mode="robot")) as c:
-            result = await run_episode(c, ReachArm(), cameras=False, **kw)
+            result = await run_episode(c, ReachArm(), cameras=False, scene=True, **kw)
         return result, g.scheduler.trace
 
 

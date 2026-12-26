@@ -9,7 +9,7 @@ Client to gateway::
      "budgets_ms": {"stt": 300, "llm": 500, "tts": 200}, "session": "optional"}
     {"type": "text", "text": "..."}          a typed utterance
     {"type": "obs", "tick": 7, "values": [...], "budget_ms": 400,
-     "images": {"camera1": {"shape": [256, 256, 3], "data": "<base64>"}}}
+     "images": {"camera1": "<base64 JPEG>"}}
                                               or "scene" for a planner without cameras
     {"type": "cancel"}                        interrupt whatever is being produced
     {"type": "end"}                           no more input for this utterance

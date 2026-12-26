@@ -13,12 +13,13 @@ import asyncio
 import base64
 import json
 import time
+from bisect import bisect_left
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
 from dars.client import Connection
-from dars.protocol import StartOptions, turn_of
+from dars.protocol import INPUT_SAMPLE_RATE, StartOptions, turn_of
 from dars.trace import Event, StageRecord, Trace
 
 
@@ -57,6 +58,16 @@ class Recording:
 
 
 @dataclass
+class Heard:
+    """One reply as it sounds at the client, network included."""
+
+    silence_ms: float | None = None  # end of the user's speech to the first audio
+    gap_ms: float = 0.0  # silence inside the reply because audio came late
+    playing_until: float = 0.0
+    left_ms: float | None = None  # still to be played when the client learned of a barge-in
+
+
+@dataclass
 class Replay:
     """What came back from one replayed session."""
 
@@ -68,6 +79,7 @@ class Replay:
     audio_bytes: int = 0
     turns_done: int = 0
     interrupted: list[bool] = field(default_factory=list)
+    heard: dict[str, Heard] = field(default_factory=dict)  # by turn, if it had any audio
 
     def trace(self) -> Trace:
         return Trace(records=list(self.records), events=list(self.events))
@@ -96,6 +108,10 @@ async def replay(
 
         async def receive() -> None:
             nonlocal turns_started
+            rate = int(c.ready["output_sample_rate"])
+            speech_end = 0.0  # when the last of the user's words was sent
+            begun: dict[str, float] = {}
+            speaking = ""
             replies: dict[str, str] = {}  # by turn: an old turn can end after a new one began
             while True:
                 if sent_all.is_set() and result.turns_done >= turns_started:
@@ -104,8 +120,15 @@ async def replay(
                     frame = await c.recv(timeout=0.25)
                 except TimeoutError:
                     continue
+                now = time.perf_counter()
                 if isinstance(frame, bytes):
                     result.audio_bytes += len(frame)
+                    heard = result.heard.setdefault(speaking, Heard())
+                    if heard.silence_ms is None:
+                        heard.silence_ms = (now - begun[speaking]) * 1000
+                    else:
+                        heard.gap_ms += max(0.0, now - heard.playing_until) * 1000
+                    heard.playing_until = max(now, heard.playing_until) + len(frame) / 2 / rate
                     continue
                 kind = frame["type"]
                 if kind == "token":
@@ -118,7 +141,17 @@ async def replay(
                 elif kind == "event":
                     detail = {k: v for k, v in frame.items() if k not in ("type", "kind", "t")}
                     result.events.append(Event(frame["t"], c.session_id, frame["kind"], detail))
-                    turns_started += frame["kind"] == "turn_start"
+                    if frame["kind"] == "speech_end":
+                        sent = bisect_left(sent_audio, (frame["audio_t"], 0.0))
+                        speech_end = sent_audio[min(sent, len(sent_audio) - 1)][1]
+                    elif frame["kind"] == "turn_start":
+                        turns_started += 1
+                        begun[frame["turn"]] = speech_end or now
+                    elif frame["kind"] == "barge_in" and frame["turn"] in result.heard:
+                        heard = result.heard[frame["turn"]]
+                        heard.left_ms = max(0.0, heard.playing_until - now) * 1000
+                elif kind == "audio_start":
+                    speaking = turn_of(frame["request"])
                 elif kind == "done":
                     result.turns_done += 1
                     result.interrupted.append(bool(frame.get("cancelled")))
@@ -126,6 +159,8 @@ async def replay(
                 elif kind == "error":
                     raise RuntimeError(frame["message"])
 
+        sent_audio: list[tuple[float, float]] = []  # position in the audio, when it was sent
+        position = 0.0
         receiver = asyncio.create_task(receive())
         start = time.perf_counter()
         for t, frame in recording.frames:
@@ -134,7 +169,12 @@ async def replay(
                 await asyncio.sleep(delay)
             if receiver.done():
                 break
-            await (c.send_audio(frame) if isinstance(frame, bytes) else c.send(frame))
+            if isinstance(frame, bytes):
+                position += len(frame) / 2 / INPUT_SAMPLE_RATE
+                sent_audio.append((position, time.perf_counter()))
+                await c.send_audio(frame)
+            else:
+                await c.send(frame)
         # A turn started by the last frame announces itself within a round trip.
         await asyncio.sleep(0.2)
         sent_all.set()

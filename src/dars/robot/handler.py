@@ -9,22 +9,26 @@ from __future__ import annotations
 
 import asyncio
 import base64
+import io
 from typing import Any
 
 import numpy as np
+from PIL import Image
 
 from dars.gateway import Handler, Session
 from dars.scheduler import JobHandle
 
 
-def encode_image(image: np.ndarray) -> dict[str, Any]:
-    data = base64.b64encode(np.ascontiguousarray(image, dtype=np.uint8).tobytes()).decode("ascii")
-    return {"shape": list(image.shape), "data": data}
+def encode_image(image: np.ndarray, quality: int = 90) -> str:
+    """JPEG as base64: about 15 kB for a 256 x 256 camera, against 260 kB for raw pixels."""
+    out = io.BytesIO()
+    Image.fromarray(image).save(out, "JPEG", quality=quality)
+    return base64.b64encode(out.getvalue()).decode("ascii")
 
 
-def decode_image(frame: dict[str, Any]) -> np.ndarray:
-    raw = np.frombuffer(base64.b64decode(frame["data"]), dtype=np.uint8)
-    return raw.reshape(frame["shape"])
+def decode_image(data: str) -> np.ndarray:
+    with Image.open(io.BytesIO(base64.b64decode(data)), formats=["JPEG"]) as image:
+        return np.asarray(image.convert("RGB"))
 
 
 class RobotHandler(Handler):
@@ -70,5 +74,11 @@ class RobotHandler(Handler):
         record = await handle.wait()
         await self.session.send_record(record)
         await self.session.send(
-            {"type": "done", "request": handle.id, "tick": tick, "outcome": record.outcome}
+            {
+                "type": "done",
+                "request": handle.id,
+                "tick": tick,
+                "outcome": record.outcome,
+                "seconds": self.session.clock.now() - record.submitted,
+            }
         )
