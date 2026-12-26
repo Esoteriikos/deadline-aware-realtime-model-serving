@@ -64,20 +64,18 @@ async def test_voice_comparison_runs_both_schedulers_on_the_same_turns():
     assert slack["barge-in p95 ms"] < 200 < fifo["barge-in p95 ms"]
 
 
-async def test_robot_comparison_pads_the_policy_and_covers_both_modes():
+async def test_robot_comparison_pads_the_planner_and_covers_every_way_of_planning():
     pytest.importorskip("mujoco")
     from dars.compare import robot
-    from dars.robot.arm import ReachArm
-    from tests.test_robot_loop import ExpertPolicy
+    from dars.robot.expert import IKPlanner
 
-    arm = ReachArm()
     rows, episodes = await robot.compare(
-        ExpertPolicy(arm, 0.0), [150], episodes=1, seconds=2.5, cameras=False, arm=arm
+        [IKPlanner(), IKPlanner()], [150], episodes=2, seconds=2.5, cameras=False
     )
-    assert [r["chunks"] for r in rows] == ["no", "yes"]
+    assert [r["planning"].split(",")[0] for r in rows] == ["one action per call", *["chunks"] * 2]
     assert all(145 <= r["measured p50 ms"] < 260 for r in rows)
-    assert rows[1]["held %"] == 0 < rows[0]["held %"]
-    assert len(episodes) == 2
+    assert rows[2]["held %"] == 0 < rows[0]["held %"]
+    assert sorted(e["seed"] for e in episodes) == [0, 0, 0, 1, 1, 1]
 
 
 def test_results_file_describes_the_run(tmp_path):

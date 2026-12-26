@@ -43,7 +43,11 @@ class RobotHandler(Handler):
             "policy",
             "policy",
             {
-                "observation": {"state": [float(v) for v in frame["values"]], "images": images},
+                "observation": {
+                    "state": [float(v) for v in frame["values"]],
+                    "images": images,
+                    "scene": frame.get("scene"),
+                },
                 "task": self.task,
             },
             budget_s,

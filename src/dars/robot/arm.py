@@ -97,6 +97,16 @@ class ReachArm:
         offset = np.array([0.3 * np.cos(angle), np.cos(angle), np.sin(angle)])
         return self.center + self.radius * offset
 
+    def scene(self) -> dict[str, list[float]]:
+        """What a planner without cameras needs: the target now, and the last command."""
+        now = self.data.time
+        velocity = (self.target_at(now + self.dt) - self.target_at(now)) / self.dt
+        return {
+            "target": self.target_at(now).tolist(),
+            "velocity": velocity.tolist(),
+            "command": self.data.ctrl.tolist(),
+        }
+
     def _place_target(self) -> None:
         self.data.mocap_pos[0] = self.target_at(self.data.time)
         mujoco.mj_forward(self.model, self.data)

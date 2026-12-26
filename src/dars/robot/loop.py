@@ -12,7 +12,7 @@ import asyncio
 import contextlib
 import time
 from dataclasses import asdict, dataclass
-from typing import Any
+from typing import Any, Literal
 
 from dars.client import Connection
 from dars.robot.arm import ReachArm
@@ -22,11 +22,18 @@ from dars.robot.handler import encode_image
 REACH_M = 0.03  # tip this close to the target counts as on target
 REACH_TICKS = 20  # for this many ticks in a row
 
+Planning = Literal["single", "chunks", "early"]
+PLANNING: dict[Planning, str] = {
+    "single": "one action per call",
+    "chunks": "chunks, next when empty",
+    "early": "chunks, planned early",
+}
+
 
 @dataclass
 class EpisodeResult:
     seed: int
-    chunking: bool
+    planning: Planning
     ticks: int
     success: bool
     on_target: float  # share of ticks within REACH_M
@@ -47,16 +54,22 @@ async def run_episode(
     arm: ReachArm,
     seed: int = 0,
     seconds: float = 8.0,
-    chunking: bool = True,
+    planning: Planning = "early",
     replan_every: int = 10,
     stop_after: int = 5,
     idle_budget_s: float = 2.0,
     cameras: bool = True,
 ) -> EpisodeResult:
+    """One episode. ``planning`` says how plans are used and when they are asked for.
+
+    ``single`` uses the first action of a plan and asks again. ``chunks`` runs
+    a whole plan, then asks for the next. ``early`` asks for the next plan
+    every ``replan_every`` ticks while the current one still runs.
+    """
     arm.reset(seed)
     if cameras:
         arm.images()  # the first render sets up OpenGL, which takes seconds
-    buffer = ActionBuffer(stop_after=stop_after, chunking=chunking)
+    buffer = ActionBuffer(stop_after=stop_after, chunking=planning != "single")
     ticks = round(seconds / arm.dt)
     now = 0  # next tick to run
     waiting_for: int | None = None
@@ -103,23 +116,23 @@ async def run_episode(
                 held += 1
 
             left = buffer.remaining(tick)
-            wanted = left == 0 or (chunking and tick - last_request >= replan_every)
+            wanted = left == 0 or (planning == "early" and tick - last_request >= replan_every)
             if waiting_for is None and wanted:
                 if buffer.stopped_at is not None or not buffer.started:
                     budget_s = idle_budget_s
                 else:
                     budget_s = (left + stop_after - buffer.empty_ticks) * arm.dt
-                await connection.send(
-                    {
-                        "type": "obs",
-                        "tick": tick,
-                        "values": arm.state.tolist(),
-                        "budget_ms": budget_s * 1000.0,
-                        "images": {k: encode_image(im) for k, im in arm.images().items()}
-                        if cameras
-                        else {},
-                    }
-                )
+                obs: dict[str, Any] = {
+                    "type": "obs",
+                    "tick": tick,
+                    "values": arm.state.tolist(),
+                    "budget_ms": budget_s * 1000.0,
+                }
+                if cameras:
+                    obs["images"] = {k: encode_image(im) for k, im in arm.images().items()}
+                else:
+                    obs["scene"] = arm.scene()
+                await connection.send(obs)
                 waiting_for = last_request = tick
             arm.tick()
 
@@ -132,7 +145,7 @@ async def run_episode(
             await receiver
     return EpisodeResult(
         seed=seed,
-        chunking=chunking,
+        planning=planning,
         ticks=ticks,
         success=best_run >= REACH_TICKS,
         on_target=sum(e <= REACH_M for e in errors) / len(errors),

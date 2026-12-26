@@ -10,56 +10,45 @@ from dars.client import Connection
 from dars.gateway import Gateway
 from dars.protocol import StartOptions
 from dars.scheduler import Scheduler
-from dars.workers.base import Worker
 
 pytest.importorskip("mujoco")
 
 from dars.robot.arm import ReachArm  # noqa: E402
-from dars.robot.expert import plan  # noqa: E402
+from dars.robot.expert import IKPlanner, plan  # noqa: E402
 from dars.robot.loop import run_episode  # noqa: E402
 
 
-class ExpertPolicy(Worker):
-    """Plans with inverse kinematics on the arm under test, after ``delay_s``."""
-
-    name = "policy"
-
-    def __init__(self, arm, delay_s: float, estimate_s: float = 0.0) -> None:
-        self.arm, self.delay_s, self.estimate_s = arm, delay_s, estimate_s
-
-    def estimate_step_seconds(self, inputs):
-        return self.estimate_s
-
-    def estimate_steps(self, inputs):
-        return 1
+class DelayedIK(IKPlanner):
+    def __init__(self, delay_s: float) -> None:
+        super().__init__(steps=30)
+        self.delay_s = delay_s
 
     async def run(self, inputs, cancel):
-        actions = plan(self.arm, 30)
-        await asyncio.sleep(self.delay_s)
-        yield {"actions": actions}
+        async for out in super().run(inputs, cancel):
+            await asyncio.sleep(self.delay_s)
+            yield out
 
 
-async def episode(delay_s: float, policy_type=ExpertPolicy, **kw):
-    arm = ReachArm()
-    policy = policy_type(arm, delay_s)
-    async with Gateway(Scheduler([policy]), port=0) as g:
+async def episode(delay_s: float, policy_type=DelayedIK, **kw):
+    async with Gateway(Scheduler([policy_type(delay_s)]), port=0) as g:
         async with Connection(g.url, StartOptions(mode="robot")) as c:
-            result = await run_episode(c, arm, cameras=False, **kw)
+            result = await run_episode(c, ReachArm(), cameras=False, **kw)
         return result, g.scheduler.trace
 
 
-async def test_chunks_track_better_than_one_action_per_call_at_the_same_latency():
-    (chunked, trace), (single, _) = await asyncio.gather(
-        episode(0.2, seconds=5), episode(0.2, seconds=5, chunking=False)
+async def test_chunks_and_early_planning_each_help_at_the_same_latency():
+    (early, trace), (chunks, _), (single, _) = await asyncio.gather(
+        *(episode(0.3, seconds=6, planning=p) for p in ("early", "chunks", "single"))
     )
-    assert chunked.success and chunked.safe_stops == 0 and chunked.held_ticks == 0
-    assert single.held_ticks > single.ticks / 2, "it waits on most ticks"
-    assert chunked.on_target > single.on_target + 0.15
-    assert chunked.mean_error_m < single.mean_error_m
+    assert early.success and early.safe_stops == 0
+    assert early.held_ticks < chunks.held_ticks
+    assert chunks.safe_stops > 0, "it runs dry while it waits for the next plan"
+    assert single.held_ticks + single.stopped_ticks > single.ticks / 2
+    assert early.mean_error_m < chunks.mean_error_m < single.mean_error_m
     assert {r.stage for r in trace.records} == {"policy"}
 
 
-class StallsOnce(ExpertPolicy):
+class StallsOnce(DelayedIK):
     calls = 0
 
     async def run(self, inputs, cancel):
