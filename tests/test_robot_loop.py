@@ -66,6 +66,28 @@ async def test_policy_that_stalls_causes_a_safe_stop_then_recovery():
     assert result.success
 
 
+async def test_slow_cameras_do_not_slow_the_control_loop():
+    import time
+
+    import numpy as np
+
+    arm = ReachArm()
+
+    def slow_render(data):
+        time.sleep(0.2)
+        return {"camera1": np.zeros((8, 8, 3), dtype=np.uint8)}
+
+    arm._render = slow_render
+    async with Gateway(Scheduler([DelayedIK(0.0)]), port=0) as g:
+        async with Connection(g.url, StartOptions(mode="robot")) as c:
+            began = time.perf_counter()
+            result = await run_episode(c, arm, seconds=3, scene=True)
+            took = time.perf_counter() - began
+    arm.close()
+    assert result.plans_used >= 3 and result.network_ms > 190
+    assert took < 3.6, "0.2 s for the first picture, then real time"
+
+
 def test_expert_reaches_the_target_on_every_seed():
     arm = ReachArm()
     for seed in range(20):

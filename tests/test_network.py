@@ -118,7 +118,7 @@ async def test_slow_uplink_does_not_slow_the_control_loop():
 
     arm = ReachArm()
     noise = np.random.default_rng(0).integers(0, 255, (256, 256, 3), dtype=np.uint8)
-    arm.images = lambda: {"camera1": noise}  # about 130 kB as JPEG: a second at 1 Mbit/s
+    arm._render = lambda data: {"camera1": noise}  # about 130 kB as JPEG: a second at 1 Mbit/s
     async with (
         Gateway(Scheduler([IKPlanner()]), port=0) as g,
         Link(g.url, Profile(mbit=1)) as link,

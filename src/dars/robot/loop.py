@@ -137,6 +137,9 @@ async def run_episode(
             reconnects += 1
 
     async def send(obs: dict[str, Any]) -> None:
+        if cameras:
+            images = await arm.images_async()
+            obs["images"] = {name: encode_image(image) for name, image in images.items()}
         with contextlib.suppress(ConnectionClosed):
             await connection.send(obs)
 
@@ -182,12 +185,10 @@ async def run_episode(
                     "values": arm.state.tolist(),
                     "budget_ms": (budget_s - max(recent) * count_network) * 1000.0,
                 }
-                if cameras:
-                    obs["images"] = {k: encode_image(im) for k, im in arm.images().items()}
                 if scene:
                     obs["scene"] = arm.scene()
                 sent_at[tick] = time.perf_counter()
-                # On a slow uplink this takes many ticks, and the arm cannot wait for it.
+                # Rendering and a slow uplink take many ticks, and the arm cannot wait.
                 sender = asyncio.create_task(send(obs))
                 waiting_for = last_request = tick
             arm.tick()
