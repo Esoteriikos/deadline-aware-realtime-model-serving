@@ -111,7 +111,7 @@ class Handler:
     async def on_audio(self, pcm: bytes) -> None:
         await self.session.send({"type": "error", "message": "audio input not supported"})
 
-    async def on_obs(self, values: list[float], t: float | None) -> None:
+    async def on_obs(self, frame: dict[str, Any]) -> None:
         await self.session.send({"type": "error", "message": "observations not supported"})
 
     async def on_cancel(self) -> None:
@@ -129,16 +129,10 @@ HandlerFactory = Callable[[Session], Handler]
 
 def default_handlers() -> dict[str, HandlerFactory]:
     """Every mode this build knows. Imported lazily to avoid import cycles."""
+    from dars.robot.handler import RobotHandler
     from dars.voice.pipeline import VoiceHandler
 
-    handlers: dict[str, HandlerFactory] = {"voice": VoiceHandler}
-    try:
-        from dars.robot.control import RobotHandler
-    except ImportError:
-        pass
-    else:
-        handlers["robot"] = RobotHandler
-    return handlers
+    return {"voice": VoiceHandler, "robot": RobotHandler}
 
 
 class Gateway:
@@ -147,7 +141,7 @@ class Gateway:
         scheduler: Scheduler,
         handlers: dict[str, HandlerFactory] | None = None,
         host: str = "127.0.0.1",
-        port: int = 8765,
+        port: int = 8790,
         input_sample_rate: int = protocol.INPUT_SAMPLE_RATE,
         output_sample_rate: int | None = None,
     ) -> None:
@@ -241,8 +235,7 @@ class Gateway:
                     tasks.add(task)
                     task.add_done_callback(tasks.discard)
                 elif kind == "obs":
-                    values = [float(v) for v in frame.get("values", [])]
-                    await handler.on_obs(values, frame.get("t"))
+                    await handler.on_obs(frame)
                 elif kind == "cancel":
                     await handler.on_cancel()
                 elif kind == "end":

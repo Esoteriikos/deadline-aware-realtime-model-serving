@@ -21,7 +21,7 @@ def build_parser() -> argparse.ArgumentParser:
 
     serve = sub.add_parser("serve", help="run the streaming gateway")
     serve.add_argument("--host", default="127.0.0.1")
-    serve.add_argument("--port", type=int, default=8765)
+    serve.add_argument("--port", type=int, default=8790)
     add_scheduler_args(serve)
     add_worker_args(serve)
     serve.add_argument("--trace", default=None, help="write the trace JSON here on exit")
@@ -29,7 +29,7 @@ def build_parser() -> argparse.ArgumentParser:
 
     talk = sub.add_parser("talk", help="speak WAV files or text to a running gateway")
     talk.add_argument("utterances", nargs="+", help="WAV paths or text; later ones interrupt")
-    talk.add_argument("--url", default="ws://127.0.0.1:8765")
+    talk.add_argument("--url", default="ws://127.0.0.1:8790")
     talk.add_argument("--out", default=None, help="write the reply audio to this WAV")
     talk.add_argument("--trace", default=None, help="write the stage records as a trace JSON")
     talk.add_argument("--rate", type=float, default=1.0, help="speak this many times real time")
@@ -38,6 +38,19 @@ def build_parser() -> argparse.ArgumentParser:
     talk.add_argument("--budget", action="append", default=[], help="stage=ms, repeatable")
     talk.add_argument("--max-tokens", type=int, default=48)
     talk.set_defaults(func=cmd_talk)
+
+    robot = sub.add_parser("robot", help="run a MuJoCo arm against a running gateway")
+    robot.add_argument("--url", default="ws://127.0.0.1:8790")
+    robot.add_argument("--episodes", type=int, default=1)
+    robot.add_argument("--seconds", type=float, default=8.0)
+    robot.add_argument("--no-chunking", action="store_true", help="one policy call per action")
+    robot.add_argument("--task", default="Reach the red target.")
+    robot.set_defaults(func=cmd_robot)
+
+    demos = sub.add_parser("robot-demos", help="record a LeRobot dataset to fine-tune SmolVLA")
+    demos.add_argument("root", help="new folder for the dataset")
+    demos.add_argument("--episodes", type=int, default=100)
+    demos.set_defaults(func=cmd_robot_demos)
     return parser
 
 
@@ -170,6 +183,41 @@ def cmd_talk(args: argparse.Namespace) -> int:
     if args.trace:
         result.trace().save(args.trace)
         print(f"trace written to {args.trace}")
+    return 0
+
+
+def cmd_robot(args: argparse.Namespace) -> int:
+    from dars.client import Connection
+    from dars.protocol import StartOptions
+    from dars.robot.arm import ReachArm
+    from dars.robot.loop import run_episode
+
+    async def run() -> None:
+        arm = ReachArm()
+        options = StartOptions(mode="robot", options={"task": args.task})
+        try:
+            for seed in range(args.episodes):
+                async with Connection(args.url, options) as c:
+                    r = await run_episode(
+                        c, arm, seed=seed, seconds=args.seconds, chunking=not args.no_chunking
+                    )
+                print(
+                    f"episode {seed}: {'reached' if r.success else 'missed'}, "
+                    f"on target {r.on_target:.0%}, mean error {r.mean_error_m * 100:.1f} cm, "
+                    f"safe stops {r.safe_stops}, held {r.held_ticks} of {r.ticks} ticks"
+                )
+        finally:
+            arm.close()
+
+    asyncio.run(run())
+    return 0
+
+
+def cmd_robot_demos(args: argparse.Namespace) -> int:
+    from dars.robot.expert import record_demonstrations
+
+    record_demonstrations(args.root, episodes=args.episodes)
+    print(f"{args.episodes} episodes written to {args.root}")
     return 0
 
 
