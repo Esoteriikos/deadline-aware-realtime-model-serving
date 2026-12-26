@@ -45,15 +45,15 @@ function reasonOf(r, outcome) {
   const d = r.detail;
   if (outcome === 'late') {
     const at = d.deadline_on === 'first_output' ? r.first_output : r.ended;
-    return `${ms(at - r.deadline)} ms after its deadline`;
+    const over = (at - r.deadline) * 1000;
+    return over < 1 ? 'less than 1 ms after its deadline' : `${over.toFixed(0)} ms after its deadline`;
   }
   if (outcome === 'expired') return 'could no longer make its deadline when its turn came';
   if (outcome === 'refused') {
     const a = d.admission;
     if (!a) return 'could not make its deadline';
     const need = (a.ahead_s + a.estimate_s) * 1000, had = Math.max(0, r.deadline - r.submitted) * 1000;
-    const digits = need - had < 1 ? 1 : 0;
-    return `needed ${need.toFixed(digits)} ms, had ${had.toFixed(digits)}`;
+    return `needed ${need.toFixed(0)} ms, had ${need - had < 1 ? 'just under that' : had.toFixed(0)}`;
   }
   if (outcome === 'cancelled') return d.cancel_reason || 'cancelled';
   if (outcome === 'failed') return d.error || 'failed';

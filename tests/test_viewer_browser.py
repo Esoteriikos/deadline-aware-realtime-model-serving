@@ -43,6 +43,10 @@ def voice_trace() -> Trace:
     event(1.3, "turn_start", "t2", deadline_ms=1500)
     stage("t2", "llm", "llm", 1.3, 2.9, 3.2, 1.8)
     event(3.1, "first_audio", "t2", from_turn_start_ms=1800, deadline_ms=1500, met=False)
+    refused = StageRecord(f"{NASTY}/t2/stt", NASTY, "stt", "stt", 1.3, 1.6)
+    refused.detail = {"admission": {"ahead_s": 0.2, "estimate_s": 0.1001}}
+    refused.finish(1.3, "rejected")
+    trace.add_record(refused)
     event(4.0, "playback_end", "t2", gap_ms=0)
     return trace
 
@@ -112,6 +116,8 @@ def test_robot_run_filters_details_and_link(page, traces):
     page.wait_for_selector("#main:not([hidden])")
     assert count(page, ".bar") == left, "the address leads back to the same view"
     page.click("#reset")
+    for field in ("#from", "#to"):  # the number is not cut off
+        assert page.eval_on_selector(field, "e => e.scrollWidth <= e.clientWidth")
     # Details by keyboard: they show on focus and stay after Enter.
     page.focus(".bar[tabindex='0']")
     page.keyboard.press("ArrowDown")
@@ -136,6 +142,7 @@ def test_voice_turns_fallback_and_hostile_names(page):
         "other was first",
         "first audio 300 ms after its deadline",
         "1100 ms after its deadline",
+        "needed 300 ms, had just under that",
     ):
         assert text in log
     assert count(page, "img") == 0, "names are text, never markup"
