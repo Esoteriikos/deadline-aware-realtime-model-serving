@@ -93,11 +93,22 @@ class DoubleSTT(Worker):
 class DoubleLLM(Worker):
     """Streams the words of a canned reply, one per step."""
 
-    name = "llm"
-
-    def __init__(self, step_seconds: float = 0.02, reply: str = CANNED_REPLY) -> None:
+    def __init__(
+        self,
+        step_seconds: float = 0.02,
+        reply: str = CANNED_REPLY,
+        name: str = "llm",
+        first_seconds: float | None = None,  # what the first word really takes
+        fails: bool = False,
+        slots: int = 1,
+    ) -> None:
+        self.name = name
         self.step_seconds = step_seconds
         self.reply = reply
+        self.first_seconds = step_seconds if first_seconds is None else first_seconds
+        self.fails = fails
+        self.slots = slots
+        self.runs = 0
 
     def estimate_step_seconds(self, inputs: dict[str, Any]) -> float:
         return self.step_seconds
@@ -106,11 +117,14 @@ class DoubleLLM(Worker):
         return min(int(inputs.get("max_tokens", 64)), len(self.reply.split()))
 
     async def run(self, inputs: dict[str, Any], cancel: CancelToken) -> AsyncIterator[Any]:
+        self.runs += 1
         words = self.reply.split()[: int(inputs.get("max_tokens", 64))]
         for i, word in enumerate(words):
             if cancel.cancelled:
                 return
-            await asyncio.sleep(self.step_seconds)
+            await asyncio.sleep(self.first_seconds if i == 0 else self.step_seconds)
+            if self.fails:
+                raise RuntimeError("model crashed")
             yield word if i == 0 else " " + word
 
 

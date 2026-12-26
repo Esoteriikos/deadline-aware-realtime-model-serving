@@ -74,6 +74,9 @@ def build_parser() -> argparse.ArgumentParser:
     voice.add_argument("--recordings", default="recordings", help="folder of JSONL recordings")
     voice.add_argument("--sessions", type=_ints, default=[1, 2, 4, 8, 16], help="e.g. 1,2,4")
     voice.add_argument("--repeats", type=int, default=3)
+    voice.add_argument(
+        "--ablate", action="store_true", help="also leave out each part of the design in turn"
+    )
     voice.add_argument("--out", default="results/voice.json")
     add_worker_args(voice)
     voice.set_defaults(func=cmd_compare_voice, order="slack")
@@ -126,6 +129,10 @@ def add_worker_args(p: argparse.ArgumentParser) -> None:
     p.add_argument("--stt-model", default="small", help="faster-whisper model size or path")
     p.add_argument("--llm-model", default="Qwen/Qwen2.5-1.5B-Instruct")
     p.add_argument("--llm-memory", type=float, default=0.5, help="GPU fraction given to vLLM")
+    p.add_argument(
+        "--llm-small", default=None, help="smaller model that answers when --llm-model is late"
+    )
+    p.add_argument("--llm-small-memory", type=float, default=0.15, help="GPU fraction for it")
     p.add_argument("--tts-voice", default="af_heart", help="Kokoro voice")
     p.add_argument("--policy", default="lerobot/smolvla_base", help="SmolVLA checkpoint")
     p.add_argument("--device", default="cuda", help="device for speech and policy models")
@@ -145,11 +152,19 @@ def make_workers(args: argparse.Namespace) -> list:
             gpu_memory_utilization=args.llm_memory,
             use_deadlines=args.order == "slack",
         ),
+        "llm-small": lambda: VLLMWorker(
+            args.llm_small,
+            gpu_memory_utilization=args.llm_small_memory,
+            use_deadlines=args.order == "slack",
+            name="llm-small",
+        ),
         "tts": lambda: KokoroWorker(args.tts_voice, device=args.device),
         "policy": lambda: SmolVLAWorker(args.policy, device=args.device),
     }
     names = [n.strip() for n in args.workers.split(",") if n.strip()]
-    unknown = sorted(set(names) - set(build))
+    if args.llm_small and "llm" in names:
+        names.append("llm-small")
+    unknown = sorted(set(names) - {*WORKER_NAMES, "llm-small"})
     if unknown:
         raise SystemExit(f"unknown workers: {', '.join(unknown)} (choose from {WORKER_NAMES})")
     return [build[n]() for n in names]
@@ -304,15 +319,26 @@ def cmd_compare_voice(args: argparse.Namespace) -> int:
     from pathlib import Path
 
     from dars.compare.common import markdown, write_results
-    from dars.compare.voice import COLUMNS, compare
+    from dars.compare.voice import BASELINE_AND_OURS, COLUMNS, VARIANTS, compare
     from dars.recording import Recording
 
     paths = sorted(Path(args.recordings).glob("*.jsonl"))
     if not paths:
         raise SystemExit(f"no recordings in {args.recordings}; run: dars make-recordings")
     recordings = [Recording.load(p) for p in paths]
-    workers = make_workers(args)
-    rows = asyncio.run(compare(workers, recordings, args.sessions, args.repeats, report=print))
+    if args.ablate and not args.llm_small:
+        raise SystemExit("--ablate needs --llm-small, or the fallback has nothing to fall back to")
+    variants = tuple(VARIANTS) if args.ablate else BASELINE_AND_OURS
+    rows = asyncio.run(
+        compare(
+            make_workers(args),
+            recordings,
+            args.sessions,
+            args.repeats,
+            variants=variants,
+            report=print,
+        )
+    )
     write_results(args.out, rows, recordings=[p.name for p in paths], repeats=args.repeats)
     print(markdown(rows, COLUMNS))
     print(f"written to {args.out}")

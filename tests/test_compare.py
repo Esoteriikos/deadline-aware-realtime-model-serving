@@ -55,7 +55,7 @@ async def test_voice_comparison_runs_both_schedulers_on_the_same_turns():
     workers = [DoubleSTT(), DoubleLLM(step_seconds=0.07), DoubleTTS(step_seconds=0.01)]
     recording = conversation(tone(0.3), 2.2, tone(0.3))
     rows = await voice.compare(workers, [recording], [2], repeats=1, window_s=0.2)
-    assert [r["scheduler"] for r in rows] == ["fifo", "slack"]
+    assert [r["scheduler"] for r in rows] == ["arrival order", "deadlines"]
     fifo, slack = rows
     assert fifo["turns"] == slack["turns"] == 4
     # In arrival order the second session waits out the first one's whole reply.

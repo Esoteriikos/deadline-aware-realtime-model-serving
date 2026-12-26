@@ -21,8 +21,6 @@ from dars.workers.base import CancelToken, Worker, WorkerError
 
 
 class VLLMWorker(Worker):
-    name = "llm"
-
     def __init__(
         self,
         model: str = "Qwen/Qwen2.5-1.5B-Instruct",
@@ -32,7 +30,9 @@ class VLLMWorker(Worker):
         temperature: float = 0.0,
         slots: int = 32,
         use_deadlines: bool = True,
+        name: str = "llm",
     ) -> None:
+        self.name = name
         self.model_name = model
         self.dtype = dtype
         self.max_model_len = max_model_len

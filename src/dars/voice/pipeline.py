@@ -16,6 +16,9 @@ Stage budgets (milliseconds, from the start frame's ``budgets_ms``)::
     tts   200   first audio of a sentence, or the end of the audio before it
 
 ``deadline_ms`` is the turn budget: speech end to first audio.
+
+If the gateway also has an ``llm-small`` model, it answers when the main one
+is about to miss its budget (see :mod:`dars.fallback`).
 """
 
 from __future__ import annotations
@@ -25,7 +28,10 @@ import contextlib
 import re
 from dataclasses import dataclass, field
 
+from websockets.exceptions import ConnectionClosed
+
 from dars.audio import SpeechDetector
+from dars.fallback import Reason, first_to_answer
 from dars.gateway import Handler, Session
 from dars.protocol import INPUT_SAMPLE_RATE
 from dars.scheduler import JobHandle
@@ -70,6 +76,7 @@ class VoiceHandler(Handler):
         self.history: list[dict[str, str]] = []
         self.turn = 0
         self.lead_s = float(opts.get("audio_lead_ms", 300)) / 1000.0
+        self.fallback_margin_s = float(opts.get("fallback_margin_ms", 100)) / 1000.0
         self.playback: Playback | None = None  # the turn being spoken, if any
         self.tasks: set[asyncio.Task[None]] = set()
         self.reports: set[asyncio.Task[None]] = set()
@@ -185,28 +192,18 @@ class VoiceHandler(Handler):
                 rec = await stt.wait()
                 await s.send_record(rec)
                 if play.stop.is_set() or rec.outcome != "done":
-                    await s.send({"type": "done", "request": turn_id, "cancelled": True})
+                    await self._done(play, rec.outcome)
                     return
                 text = " ".join(p for p in parts if p)
                 await s.send({"type": "transcript", "text": text, "request": stt.id, "final": True})
             assert text is not None
             if not text.strip():
-                await s.send(
-                    {"type": "done", "request": turn_id, "cancelled": False, "empty": True}
-                )
+                await self._done(play, "done", empty=True)
                 return
 
             messages = [{"role": "system", "content": SYSTEM_PROMPT}, *self.history]
             messages.append({"role": "user", "content": text})
-            llm = s.submit(
-                "llm",
-                "llm",
-                {"messages": messages, "max_tokens": self.max_tokens},
-                s.budget("llm", 500),
-                request_id=f"{turn_id}/llm",
-                pace=self.llm_pace_s,
-                deadline_on="first_output",
-            )
+            llm = await self._answer(turn_id, messages)
             sentences: asyncio.Queue[JobHandle | None] = asyncio.Queue()
             pump = asyncio.create_task(self._pump_audio(play, turn_id, t_start, sentences))
             reply = ""
@@ -235,12 +232,66 @@ class VoiceHandler(Handler):
             if not play.stop.is_set() and rec.outcome == "done":
                 self.history.append({"role": "user", "content": text})
                 self.history.append({"role": "assistant", "content": reply.strip()})
-                await s.send({"type": "done", "request": turn_id, "cancelled": False})
-            else:
-                await s.send({"type": "done", "request": turn_id, "cancelled": True})
+            await self._done(play, rec.outcome)
         finally:
             if self.playback is play:
                 self.playback = None
+
+    async def _done(self, play: Playback, outcome: str, **extra: bool) -> None:
+        """End the turn for the client: ``done``, ``interrupted``, ``rejected`` or ``failed``."""
+        if play.stop.is_set() or outcome == "cancelled":
+            outcome = "interrupted"
+        await self.session.send(
+            {
+                "type": "done",
+                "request": play.turn_id,
+                "cancelled": outcome != "done",
+                "outcome": outcome,
+                **extra,
+            }
+        )
+
+    async def _answer(self, turn_id: str, messages: list[dict[str, str]]) -> JobHandle:
+        """The language model job to stream from: the main one, or the small one if late."""
+        s = self.session
+        inputs = {"messages": messages, "max_tokens": self.max_tokens}
+        deadline = s.clock.now() + s.budget("llm", 500)
+
+        def submit(model: str, droppable: bool = True) -> JobHandle:
+            return s.submit(
+                "llm",
+                model,
+                inputs,
+                deadline - s.clock.now(),
+                request_id=f"{turn_id}/{model}",
+                pace=self.llm_pace_s,
+                deadline_on="first_output",
+                droppable=droppable,
+            )
+
+        main = submit("llm")
+        small = s.scheduler.resources.get("llm-small")
+        if small is None:
+            return main
+
+        def start_small(reason: Reason) -> JobHandle:
+            # After a crash there is no other answer, so a late one is still wanted.
+            return submit("llm-small", droppable=reason != "failed")
+
+        needs = small.workers[0].estimate_first_step_seconds(inputs) + self.fallback_margin_s
+        answer = await first_to_answer(main, start_small, deadline - needs, s.clock)
+        if answer.other is not None:
+            used = answer.handle is not main
+            await s.event("fallback", turn=turn_id, reason=answer.reason, used=used)
+            report = asyncio.create_task(self._send_record_at_end(answer.other))
+            self.reports.add(report)
+            report.add_done_callback(self.reports.discard)
+        return answer.handle
+
+    async def _send_record_at_end(self, handle: JobHandle) -> None:
+        record = await handle.wait()
+        with contextlib.suppress(ConnectionClosed):
+            await self.session.send_record(record)
 
     def _submit_tts(self, play: Playback, turn_id: str, index: int, sentence: str) -> JobHandle:
         # A later sentence is due when the audio before it has been played.

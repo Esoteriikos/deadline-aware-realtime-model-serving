@@ -24,7 +24,9 @@ Gateway to client::
     {"type": "audio_end", "request": "..."}
     {"type": "stage", "record": {...}}         a finished StageRecord
     {"type": "event", "kind": "...", "t": 0.0, ...}
-    {"type": "done", "request": "..."}
+    {"type": "done", "request": "...", "cancelled": false, "outcome": "done"}
+
+A voice turn's ``outcome`` is ``done``, ``interrupted``, ``rejected`` or ``failed``.
 
 Reply audio is sent at playback speed, slightly ahead. On a ``barge_in``
 event, or a ``done`` with ``cancelled``, the client drops what it has not
