@@ -1,0 +1,279 @@
+"""Streaming WebSocket gateway: one process, one scheduler, many sessions.
+
+Each connection becomes a :class:`Session` whose frames are routed to a
+:class:`Handler` chosen by the ``mode`` in the start frame. Handlers submit
+work to the shared scheduler and stream results back. Disconnecting cancels
+everything the session had in flight.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import logging
+import uuid
+from collections.abc import Awaitable, Callable
+from dataclasses import asdict
+from typing import Any
+
+from websockets.asyncio.server import Server, ServerConnection, serve
+from websockets.exceptions import ConnectionClosed
+
+from dars import protocol
+from dars.scheduler import JobHandle, Scheduler
+from dars.trace import StageRecord
+
+log = logging.getLogger(__name__)
+
+
+class Session:
+    """What a handler sees: identity, options, the scheduler and a way to send."""
+
+    def __init__(
+        self,
+        session_id: str,
+        options: protocol.StartOptions,
+        scheduler: Scheduler,
+        send_json: Callable[[dict[str, Any]], Awaitable[None]],
+        send_bytes: Callable[[bytes], Awaitable[None]],
+    ) -> None:
+        self.id = session_id
+        self.options = options
+        self.scheduler = scheduler
+        self._send_json = send_json
+        self._send_bytes = send_bytes
+        self.closed = False
+
+    @property
+    def clock(self):
+        return self.scheduler.clock
+
+    @property
+    def trace(self):
+        return self.scheduler.trace
+
+    def budget(self, stage: str, default_ms: float) -> float:
+        """Stage budget in seconds."""
+        return self.options.budgets_ms.get(stage, default_ms) / 1000.0
+
+    async def send(self, frame: dict[str, Any]) -> None:
+        if not self.closed:
+            await self._send_json(frame)
+
+    async def send_audio(self, pcm: bytes) -> None:
+        if not self.closed:
+            await self._send_bytes(pcm)
+
+    async def send_record(self, record: StageRecord) -> None:
+        await self.send({"type": "stage", "record": asdict(record)})
+
+    async def event(self, kind: str, **detail: Any) -> None:
+        ev = self.trace.event(self.clock.now(), self.id, kind, **detail)
+        await self.send({"type": "event", "kind": kind, "t": ev.t, **detail})
+
+    def submit(
+        self,
+        stage: str,
+        resource: str,
+        inputs: dict[str, Any],
+        budget_s: float,
+        request_id: str | None = None,
+    ) -> JobHandle:
+        """Submit a stage whose deadline is ``budget_s`` from now."""
+        now = self.clock.now()
+        return self.scheduler.submit(
+            self.id,
+            stage,
+            resource,
+            inputs,
+            deadline=now + budget_s,
+            budget=budget_s,
+            request_id=request_id,
+        )
+
+
+class Handler:
+    """Per-session behaviour. Override what the mode needs."""
+
+    def __init__(self, session: Session) -> None:
+        self.session = session
+
+    async def start(self) -> dict[str, Any]:
+        """Extra fields for the ``ready`` frame."""
+        return {}
+
+    async def on_text(self, text: str) -> None:
+        await self.session.send({"type": "error", "message": "text input not supported"})
+
+    async def on_audio(self, pcm: bytes) -> None:
+        await self.session.send({"type": "error", "message": "audio input not supported"})
+
+    async def on_obs(self, values: list[float], t: float | None) -> None:
+        await self.session.send({"type": "error", "message": "observations not supported"})
+
+    async def on_cancel(self) -> None:
+        self.session.scheduler.cancel_session(self.session.id, "cancel")
+
+    async def on_end(self) -> None:
+        return None
+
+    async def close(self) -> None:
+        self.session.scheduler.cancel_session(self.session.id, "disconnect")
+
+
+class FakeHandler(Handler):
+    """Text in, deterministic tokens out through the fake worker.
+
+    One token per word of input, each costing one fake step. Used by the
+    gateway tests and by the load generator when no model is wanted.
+    """
+
+    resource = "fake"
+
+    async def on_text(self, text: str) -> None:
+        words = text.split() or ["."]
+        inputs = {
+            "steps": len(words),
+            "label": "tok",
+            **{k: v for k, v in self.session.options.options.items() if k == "step_seconds"},
+        }
+        handle = self.session.submit(
+            "fake", self.resource, inputs, self.session.budget("fake", 1000.0)
+        )
+        async for i, _ in _aenumerate(handle):
+            await self.session.send({"type": "token", "text": words[i], "request": handle.id})
+        record = await handle.wait()
+        await self.session.send_record(record)
+        await self.session.send({"type": "done", "request": handle.id})
+
+
+async def _aenumerate(it):
+    i = 0
+    async for item in it:
+        yield i, item
+        i += 1
+
+
+HandlerFactory = Callable[[Session], Handler]
+
+
+class Gateway:
+    def __init__(
+        self,
+        scheduler: Scheduler,
+        handlers: dict[str, HandlerFactory] | None = None,
+        host: str = "127.0.0.1",
+        port: int = 8765,
+        input_sample_rate: int = protocol.INPUT_SAMPLE_RATE,
+        output_sample_rate: int = 22050,
+    ) -> None:
+        self.scheduler = scheduler
+        self.handlers: dict[str, HandlerFactory] = {"fake": FakeHandler}
+        if handlers:
+            self.handlers.update(handlers)
+        self.host = host
+        self.port = port
+        self.input_sample_rate = input_sample_rate
+        self.output_sample_rate = output_sample_rate
+        self.server: Server | None = None
+        self.sessions: dict[str, Session] = {}
+
+    @property
+    def url(self) -> str:
+        assert self.server is not None, "gateway not started"
+        host, port = self.server.sockets[0].getsockname()[:2]  # type: ignore[union-attr]
+        return f"ws://{host}:{port}"
+
+    async def start(self) -> None:
+        await self.scheduler.start()
+        self.server = await serve(self._connection, self.host, self.port, max_size=None)
+        log.info("gateway listening on %s", self.url)
+
+    async def stop(self) -> None:
+        if self.server is not None:
+            self.server.close()
+            await self.server.wait_closed()
+            self.server = None
+        await self.scheduler.stop()
+
+    async def serve_forever(self) -> None:
+        await self.start()
+        assert self.server is not None
+        await self.server.wait_closed()
+
+    async def __aenter__(self) -> Gateway:
+        await self.start()
+        return self
+
+    async def __aexit__(self, *exc: object) -> None:
+        await self.stop()
+
+    async def _connection(self, ws: ServerConnection) -> None:
+        session: Session | None = None
+        handler: Handler | None = None
+        tasks: set[asyncio.Task[None]] = set()
+        try:
+            first = await ws.recv()
+            if isinstance(first, bytes):
+                raise ValueError("first frame must be a JSON start frame")
+            frame = protocol.loads(first)
+            if frame["type"] != "start":
+                raise ValueError("first frame must have type 'start'")
+            options = protocol.StartOptions.from_frame(frame)
+            if options.mode not in self.handlers:
+                raise ValueError(f"unknown mode {options.mode!r}")
+            session_id = options.session or uuid.uuid4().hex[:8]
+            session = Session(
+                session_id,
+                options,
+                self.scheduler,
+                lambda f: ws.send(protocol.dumps(f)),
+                ws.send,
+            )
+            self.sessions[session_id] = session
+            handler = self.handlers[options.mode](session)
+            extra = await handler.start()
+            await session.send(
+                {
+                    "type": "ready",
+                    "session": session_id,
+                    "sample_rate": self.input_sample_rate,
+                    "output_sample_rate": self.output_sample_rate,
+                    **extra,
+                }
+            )
+            async for message in ws:
+                if isinstance(message, bytes):
+                    await handler.on_audio(message)
+                    continue
+                frame = protocol.loads(message)
+                kind = frame["type"]
+                if kind == "text":
+                    # Text turns run concurrently so a cancel frame can arrive mid-turn.
+                    task = asyncio.create_task(handler.on_text(str(frame.get("text", ""))))
+                    tasks.add(task)
+                    task.add_done_callback(tasks.discard)
+                elif kind == "obs":
+                    values = [float(v) for v in frame.get("values", [])]
+                    await handler.on_obs(values, frame.get("t"))
+                elif kind == "cancel":
+                    await handler.on_cancel()
+                elif kind == "end":
+                    await handler.on_end()
+                else:
+                    await session.send({"type": "error", "message": f"unknown frame {kind!r}"})
+        except ConnectionClosed:
+            pass
+        except Exception as exc:  # noqa: BLE001 - report to the client, keep serving
+            log.warning("session error: %r", exc)
+            try:
+                await ws.send(protocol.dumps({"type": "error", "message": str(exc)}))
+            except ConnectionClosed:
+                pass
+        finally:
+            if session is not None:
+                session.closed = True
+                self.sessions.pop(session.id, None)
+            if handler is not None:
+                await handler.close()
+            for t in tasks:
+                t.cancel()
