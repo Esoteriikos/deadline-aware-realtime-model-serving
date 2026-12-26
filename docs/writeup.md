@@ -46,6 +46,12 @@ The robot's loop runs at 20 Hz and never waits. It asks for the next plan every 
 
 Each row has a test in `tests/test_failures.py`, along with forty sessions that come, interrupt and vanish at random and have to leave nothing behind.
 
+### Seeing it
+
+`dars ui` shows a trace on one screen: when each request waited, ran and was due, what was dropped, cancelled or handed to the small model and why, how many requests were waiting, and for robots the arm's error below its plans.
+
+It also explains a number that averages hide. A plan covers 2.5 s, so six arms look safe as long as a round of six plans takes less than that. In the run shown in the README a round takes 1.5 s, and plans are already refused ([`results/viewer-robots.json`](../results/viewer-robots.json)). A plan that arrives late has fewer actions left, which gives the next request a shorter deadline, and the arm has to last on that remainder plus the 0.25 s it may hold. So by this reasoning a round may take about half of 2.75 s, not all of it.
+
 ## Measurements
 
 These were taken on GitHub Actions (`ubuntu-latest`, 4 cores, MuJoCo 4.2.0) with the workflow `measure.yml`, at commit `b4ddca4`. The planner is inverse kinematics that is told the target's position and velocity. That removes a learned policy's own mistakes and leaves the cost of latency, sharing and the network. The latency of each plan is set by waiting, so these tables say how the system behaves at a given latency, not what latency a GPU reaches. The raw data, with every episode, is in [`results/`](../results/).
