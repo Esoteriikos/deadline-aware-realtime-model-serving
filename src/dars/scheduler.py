@@ -100,8 +100,10 @@ class _Job:
         worker: Worker,
         pace: float | None = None,
         deadline_on: str = "end",
+        expires: bool = False,
     ) -> None:
         self.scheduler = scheduler
+        self.expires = expires
         self.pace = pace
         self.deadline_on = deadline_on
         self.id = job_id
@@ -249,6 +251,7 @@ class Scheduler:
         pace: float | None = None,
         deadline_on: Literal["end", "first_output"] = "end",
         droppable: bool = True,
+        expires: bool = False,
     ) -> JobHandle:
         """Queue work.
 
@@ -257,6 +260,8 @@ class Scheduler:
         output arrives in time (a streaming stage such as a language model);
         ``pace`` then sets how often later steps are due. Admission never
         refuses a job with ``droppable=False``: better late than missing.
+        A job that ``expires`` is worth nothing once late, so it is dropped if it
+        can no longer make its deadline when its turn comes.
         """
         if resource not in self.resources:
             raise KeyError(f"no worker for resource {resource!r}")
@@ -276,6 +281,7 @@ class Scheduler:
             res.workers[0],
             pace=pace,
             deadline_on=deadline_on,
+            expires=expires and self.admission,
         )
         if pace is not None:
             job.record.detail["pace"] = pace
@@ -359,6 +365,13 @@ class Scheduler:
             if job.token.cancelled and self.honor_cancel:
                 self._finish(job, "cancelled")
                 continue
+            if job.expires and job.gen is None:
+                # Under overload the latest jobs have the least slack. Running
+                # them anyway would make every job behind them late as well.
+                if self.clock.now() + job.remaining_estimate() > job.record.deadline:
+                    job.record.detail["expired"] = True
+                    self._finish(job, "rejected")
+                    continue
             return job
 
     async def _run_slot(self, res: _Resource) -> None:

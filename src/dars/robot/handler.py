@@ -51,6 +51,7 @@ class RobotHandler(Handler):
                 "task": self.task,
             },
             budget_s,
+            expires=True,  # the robot refuses a plan that comes after it had to stop
         )
         reply = asyncio.create_task(self._reply(self.latest, int(frame.get("tick", 0))))
         self.replies.add(reply)
@@ -68,4 +69,6 @@ class RobotHandler(Handler):
             )
         record = await handle.wait()
         await self.session.send_record(record)
-        await self.session.send({"type": "done", "request": handle.id, "tick": tick})
+        await self.session.send(
+            {"type": "done", "request": handle.id, "tick": tick, "outcome": record.outcome}
+        )

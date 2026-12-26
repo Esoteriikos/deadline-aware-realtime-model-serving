@@ -94,7 +94,26 @@ def build_parser() -> argparse.ArgumentParser:
     arm.add_argument("--out", default="results/robot.json")
     add_worker_args(arm)
     arm.set_defaults(func=cmd_compare_robot, order="slack", workers="policy")
+
+    fleet = sub.add_parser("compare-fleet", help="many robots sharing one policy")
+    fleet.add_argument("--robots", type=_ints, default=[1, 2, 4, 8, 16, 32], help="e.g. 1,4,16")
+    fleet.add_argument("--repeats", type=int, default=3)
+    fleet.add_argument("--latency", type=float, default=0.0, help="pad each plan to this many ms")
+    fleet.add_argument("--processes", type=int, default=4, help="processes that drive the robots")
+    fleet.add_argument("--task", default="Reach the red target.")
+    fleet.add_argument("--out", default="results/fleet.json")
+    add_planner_arg(fleet)
+    add_worker_args(fleet)
+    fleet.set_defaults(func=cmd_compare_fleet, order="slack", workers="policy")
     return parser
+
+
+def _planners(args: argparse.Namespace, count: int) -> list:
+    if args.planner == "ik":
+        from dars.robot.expert import IKPlanner
+
+        return [IKPlanner() for _ in range(count)]
+    return make_workers(args)
 
 
 def add_planner_arg(p: argparse.ArgumentParser) -> None:
@@ -364,12 +383,7 @@ def cmd_compare_robot(args: argparse.Namespace) -> int:
     from dars.compare.common import markdown, write_results
     from dars.compare.robot import COLUMNS, compare
 
-    if args.planner == "ik":
-        from dars.robot.expert import IKPlanner
-
-        planners = [IKPlanner() for _ in range(10)]  # episodes side by side, one planner each
-    else:
-        planners = make_workers(args)
+    planners = _planners(args, count=10)  # with ik, ten episodes side by side
     rows, episodes = asyncio.run(
         compare(
             planners,
@@ -382,6 +396,30 @@ def cmd_compare_robot(args: argparse.Namespace) -> int:
     )
     planner = args.policy if args.planner == "smolvla" else args.planner
     write_results(args.out, rows, planner=planner, episodes=episodes)
+    print(markdown(rows, COLUMNS))
+    print(f"written to {args.out}")
+    return 0
+
+
+def cmd_compare_fleet(args: argparse.Namespace) -> int:
+    from dars.compare.common import markdown, write_results
+    from dars.compare.fleet import COLUMNS, compare
+
+    (planner,) = _planners(args, count=1)
+    rows, episodes = asyncio.run(
+        compare(
+            planner,
+            args.robots,
+            args.repeats,
+            latency_ms=args.latency,
+            task=args.task,
+            cameras=args.planner != "ik",
+            processes=args.processes,
+            report=print,
+        )
+    )
+    name = args.policy if args.planner == "smolvla" else args.planner
+    write_results(args.out, rows, planner=name, latency_ms=args.latency, episodes=episodes)
     print(markdown(rows, COLUMNS))
     print(f"written to {args.out}")
     return 0
