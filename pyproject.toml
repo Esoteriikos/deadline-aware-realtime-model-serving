@@ -1,0 +1,72 @@
+[project]
+name = "deadline-aware-realtime-model-serving"
+version = "0.1.0"
+description = "Serve speech and robot-control models within a strict time limit: streaming gateway, deadline scheduler, workers behind one interface."
+readme = "README.md"
+license = { file = "LICENSE" }
+requires-python = ">=3.12"
+dependencies = [
+    "numpy>=2.0",
+    "websockets>=14.0",
+]
+
+[project.optional-dependencies]
+speech = [
+    "faster-whisper>=1.1",
+    "piper-tts>=1.3",
+    "soundfile>=0.12",
+]
+llm = [
+    "torch>=2.5",
+    "transformers>=4.45",
+]
+robot = [
+    "mujoco>=3.2",
+]
+all = [
+    "deadline-aware-realtime-model-serving[speech,llm,robot]",
+]
+
+[project.scripts]
+dars = "dars.cli:main"
+
+[dependency-groups]
+dev = [
+    "pytest>=8.3",
+    "pytest-asyncio>=0.24",
+    "ruff>=0.8",
+]
+
+[build-system]
+requires = ["hatchling"]
+build-backend = "hatchling.build"
+
+[tool.hatch.build.targets.wheel]
+packages = ["src/dars"]
+
+[tool.uv]
+default-groups = ["dev"]
+
+[[tool.uv.index]]
+name = "pytorch-cpu"
+url = "https://download.pytorch.org/whl/cpu"
+explicit = true
+
+[tool.uv.sources]
+torch = { index = "pytorch-cpu" }
+
+[tool.ruff]
+line-length = 100
+target-version = "py312"
+src = ["src", "tests"]
+
+[tool.ruff.lint]
+select = ["E", "F", "I", "UP", "B", "W"]
+
+[tool.pytest.ini_options]
+asyncio_mode = "auto"
+asyncio_default_fixture_loop_scope = "function"
+testpaths = ["tests"]
+markers = [
+    "slow: needs downloaded models or a simulator; skipped in CI unless DARS_RUN_SLOW=1",
+]
