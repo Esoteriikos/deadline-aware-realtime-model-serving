@@ -131,24 +131,16 @@ async def test_slow_uplink_does_not_slow_the_control_loop():
     assert took < 3.5 and result.plans_used >= 1
 
 
-async def test_robot_takes_the_network_out_of_its_budget():
+async def test_robot_reports_the_time_spent_on_the_network():
     pytest.importorskip("mujoco")
     from dars.robot.arm import ReachArm
     from dars.robot.expert import IKPlanner
     from dars.robot.loop import run_episode
 
-    async def budgets(count_network: bool):
-        async with (
-            Gateway(Scheduler([IKPlanner()]), port=0) as g,
-            Link(g.url, Profile(delay_ms=100)) as link,
-            Connection(link.url, StartOptions(mode="robot")) as c,
-        ):
-            result = await run_episode(
-                c, ReachArm(), seconds=2.5, cameras=False, scene=True, count_network=count_network
-            )
-            return result, [r.budget for r in g.scheduler.trace.records]
-
-    (counted, short), (ignored, full) = await asyncio.gather(budgets(True), budgets(False))
-    assert counted.network_ms > 190 and ignored.network_ms > 190
-    assert short[0] == full[0] == 2.0, "nothing is known before the first round trip"
-    assert max(short[1:]) < max(full[1:]) - 0.15
+    async with (
+        Gateway(Scheduler([IKPlanner()]), port=0) as g,
+        Link(g.url, Profile(delay_ms=100)) as link,
+        Connection(link.url, StartOptions(mode="robot")) as c,
+    ):
+        result = await run_episode(c, ReachArm(), seconds=2, cameras=False, scene=True)
+    assert 190 < result.network_ms < 400 and result.safe_stops == 0

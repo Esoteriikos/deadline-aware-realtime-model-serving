@@ -11,7 +11,6 @@ from __future__ import annotations
 import asyncio
 import contextlib
 import time
-from collections import deque
 from dataclasses import asdict, dataclass
 from statistics import median
 from typing import Any, Literal
@@ -52,7 +51,7 @@ class EpisodeResult:
     plans_invalid: int
     reconnects: int
     late_ticks: int  # control ticks that started more than half a period late
-    network_ms: float | None  # median time per request spent outside the gateway
+    network_ms: float | None  # median time per request outside the gateway: cameras and network
 
     def to_dict(self) -> dict[str, Any]:
         return asdict(self)
@@ -69,7 +68,6 @@ async def run_episode(
     idle_budget_s: float = 2.0,
     cameras: bool = True,
     scene: bool = False,
-    count_network: bool = True,
 ) -> EpisodeResult:
     """One episode. ``planning`` says how plans are used and when they are asked for.
 
@@ -77,10 +75,6 @@ async def run_episode(
     ``replan_every`` actions, then asks for the next plan. ``early`` asks just
     as often, but while the current plan still runs, and keeps the rest of it
     in case the next one is late.
-
-    The gateway only sees a request once it has arrived. With ``count_network``
-    the budget sent along is shortened by the slowest of the last few round
-    trips, without the time the gateway itself reports.
     """
     arm.reset(seed)
     if cameras:
@@ -93,7 +87,6 @@ async def run_episode(
     used = invalid = reconnects = 0
     online = True
     sent_at: dict[int, float] = {}  # by tick
-    recent: deque[float] = deque([0.0], maxlen=5)
     network: list[float] = []
 
     async def receive() -> None:
@@ -110,9 +103,7 @@ async def run_episode(
                     plan = plan[: now - tick + replan_every]
                 used += buffer.push(plan, tick, now)
             elif frame["type"] == "done" and frame["tick"] in sent_at:
-                outside = time.perf_counter() - sent_at.pop(frame["tick"]) - frame["seconds"]
-                recent.append(outside)
-                network.append(outside)
+                network.append(time.perf_counter() - sent_at.pop(frame["tick"]) - frame["seconds"])
                 if frame["tick"] != waiting_for:
                     continue
                 waiting_for = None
@@ -183,7 +174,7 @@ async def run_episode(
                     "type": "obs",
                     "tick": tick,
                     "values": arm.state.tolist(),
-                    "budget_ms": (budget_s - max(recent) * count_network) * 1000.0,
+                    "budget_ms": budget_s * 1000.0,
                 }
                 if scene:
                     obs["scene"] = arm.scene()
