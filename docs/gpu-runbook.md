@@ -23,13 +23,20 @@ All four tests have to pass before the rest is worth running. Commit first, so t
 ## 1. Talk to it (5 min, level 1)
 
 ```bash
-uv run dars serve --llm-small Qwen/Qwen2.5-0.5B-Instruct        # leave running
+uv run dars serve --llm-small Qwen/Qwen2.5-0.5B-Instruct --trace results/viewer-voice.json   # leave running
 uv run dars talk "What should I pack for Norway in March?" "Wait, I meant in July." \
     --out reply.wav --trace trace.json
-uv run dars view trace.json --html timeline.html
+uv run dars ui trace.json
 ```
 
-Expect two turns, the first marked as interrupted, and a `reply.wav` with speech in it. Stop the server before the next step.
+Expect two turns, the first marked as interrupted, and a `reply.wav` with speech in it. Stop the server with Ctrl+C before the next step. It then writes `results/viewer-voice.json`.
+
+For a picture of the viewer with a real conversation, writes `docs/viewer-voice.png`:
+
+```bash
+uv run playwright install --with-deps chromium
+uv run dars view results/viewer-voice.json --png docs/viewer-voice.png
+```
 
 ## 2. Voice under load (12 min, level 2)
 

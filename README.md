@@ -5,8 +5,18 @@ A model server that answers within a strict time limit, for spoken conversation 
 - **Talk to it and interrupt it.** Speech in, speech out, streaming at every stage. Start talking and the reply stops.
 - **Robots that never wait.** The arm keeps acting on its current plan while the next one is computed, and stops safely when none comes.
 - **One scheduler for both.** It knows every deadline, runs the most urgent work first, cancels what nobody needs any more, and hands over to a smaller model when the main one is about to be late.
-- **Every millisecond is on record.** Each stage of each request is traced and can be viewed as a timeline.
+- **See why something was late.** An optional viewer shows every request against its deadline on one screen.
 - **It keeps going.** Hung models, crashes, dropped connections and bad input each have a test.
+
+![Deadline viewer: a timeline of six robots' plans with the error of each arm below them, the queue, latency percentiles, and a list of dropped plans with the reason for each](docs/viewer.png)
+
+*A real run of six MuJoCo arms sharing one planner, recorded on GitHub Actions. The planner is inverse kinematics that is told where the target is, and every plan is held back to 250 ms, slightly more than it can serve to six arms. Look at where a red cross, a refused plan, is followed by a grey and then a red band: the arm holds, stops safely, and picks up again with the next plan.*
+
+```bash
+# in a clone, after: uv sync --extra sim
+uv run dars robot --planner ik --robots 6 --seconds 10 --latency 250 --trace trace.json
+uv run dars ui trace.json
+```
 
 **Measured with an inverse-kinematics planner on GitHub Actions** (4 cores, commit `b4ddca4`, commands under [Results](#results)):
 
@@ -37,10 +47,10 @@ This loads faster-whisper `small`, `Qwen/Qwen2.5-1.5B-Instruct` and a 0.5B fallb
 ```bash
 uv run dars talk "What should I pack for Norway in March?" "Wait, I meant in July." \
     --out reply.wav --trace trace.json
-uv run dars view trace.json --html timeline.html
+uv run dars ui trace.json
 ```
 
-The second sentence interrupts the reply to the first. `talk` prints what was heard and said, the time to first audio, how long the interruption took, and one line per stage with its deadline. `view` draws those stages as a timeline. Pass WAV files instead of text to go through speech-to-text as well.
+The second sentence interrupts the reply to the first. `talk` prints what was heard and said, the time to first audio, how long the interruption took, and one line per stage with its deadline. `ui` opens the viewer on 127.0.0.1. `dars view trace.json` prints the same as a table, and `--html` writes the viewer and the trace into one file to pass on. Pass WAV files instead of text to go through speech-to-text as well.
 
 The gateway listens on localhost. To reach it from other machines, put it behind a proxy that adds TLS and authentication. When you talk through speakers, use a client with echo cancellation, or the reply interrupts itself.
 
