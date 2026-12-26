@@ -13,7 +13,7 @@ Stage budgets (milliseconds, from the start frame's ``budgets_ms``)::
 
     stt   300   whole transcript
     llm   500   first token; later tokens are paced (``llm_pace_ms``)
-    tts   200   first audio chunk of each sentence; later chunks are paced
+    tts   200   first audio of a sentence, or the end of the audio before it
 
 ``deadline_ms`` is the turn budget: speech end to first audio.
 """
@@ -21,8 +21,9 @@ Stage budgets (milliseconds, from the start frame's ``budgets_ms``)::
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import re
-from typing import Any
+from dataclasses import dataclass, field
 
 from dars.audio import SpeechDetector
 from dars.gateway import Handler, Session
@@ -33,7 +34,24 @@ SYSTEM_PROMPT = (
     "You are a spoken assistant. Reply in one or two short, plain sentences. No lists, no markdown."
 )
 _SENTENCE_END = re.compile(r"[.!?]+[\"')\]]*(?=\s|$)")
-FRAME_S = 0.02
+FRAME_S = 0.02  # input frame fed to the speech detector
+SLICE_S = 0.1  # output audio is sent in pieces this long
+
+
+@dataclass
+class Playback:
+    """One turn as the listener hears it."""
+
+    until: float = 0.0  # when the audio sent so far will have been played
+    gap_s: float = 0.0  # silence heard because audio arrived late
+    stop: asyncio.Event = field(default_factory=asyncio.Event)
+    task: asyncio.Task[None] | None = None
+
+    async def wait(self, seconds: float) -> None:
+        """Sleep, unless the turn is stopped first."""
+        if seconds > 0:
+            with contextlib.suppress(TimeoutError):
+                await asyncio.wait_for(self.stop.wait(), seconds)
 
 
 class VoiceHandler(Handler):
@@ -50,12 +68,12 @@ class VoiceHandler(Handler):
         self.llm_pace_s = float(opts.get("llm_pace_ms", 120)) / 1000.0
         self.history: list[dict[str, str]] = []
         self.turn = 0
-        self.turn_task: asyncio.Task[None] | None = None
-        self.turn_active = False
-        self.last_audio_sent: float | None = None
+        self.lead_s = float(opts.get("audio_lead_ms", 300)) / 1000.0
+        self.playback: Playback | None = None  # the turn being spoken, if any
+        self.tasks: set[asyncio.Task[None]] = set()
+        self.reports: set[asyncio.Task[None]] = set()
         self.frame_bytes = int(FRAME_S * self.rate) * 2
         self._pending = bytearray()
-        self._speech_end_wall: float | None = None
 
     # -- input --------------------------------------------------------------
 
@@ -68,76 +86,72 @@ class VoiceHandler(Handler):
             if result == "start":
                 await self._speech_started()
             elif result == "end":
-                self._speech_end_wall = self.session.clock.now()
                 await self.session.event("speech_end", audio_t=self.detector.speech_end_t)
                 await self._start_turn(pcm=self.detector.take())
 
     async def on_end(self) -> None:
         if self.detector.force_end():
-            self._speech_end_wall = self.session.clock.now()
             await self.session.event("speech_end", audio_t=self.detector.speech_end_t, forced=True)
             await self._start_turn(pcm=self.detector.take())
 
     async def on_text(self, text: str) -> None:
-        if self.turn_active:
-            await self._barge_in("text")
-        self._speech_end_wall = self.session.clock.now()
+        if self.playback is not None:
+            self._barge_in("text")
         await self._start_turn(text=text)
 
     async def on_cancel(self) -> None:
-        if self.turn_active:
-            await self._barge_in("cancel_frame")
+        if self.playback is not None:
+            self._barge_in("cancel_frame")
 
     async def close(self) -> None:
-        self.turn += 1
+        if self.playback is not None:
+            self.playback.stop.set()
         await super().close()
-        if self.turn_task is not None:
-            self.turn_task.cancel()
+        for task in self.tasks | self.reports:
+            task.cancel()
 
     # -- barge-in -----------------------------------------------------------
 
     async def _speech_started(self) -> None:
         await self.session.event("speech_start", audio_t=self.detector.speech_start_t)
-        if self.turn_active:
-            await self._barge_in("speech")
+        if self.playback is not None:
+            self._barge_in("speech")
 
-    async def _barge_in(self, cause: str) -> None:
+    def _barge_in(self, cause: str) -> None:
+        """Stop the current turn. Input keeps flowing while its work drains."""
         t0 = self.session.clock.now()
-        self.turn += 1  # output loops stop sending once the turn changes
-        n = self.session.scheduler.cancel_session(self.session.id, "barge-in")
-        if self.turn_task is not None:
-            try:
-                await asyncio.wait_for(asyncio.shield(self.turn_task), timeout=5.0)
-            except (TimeoutError, asyncio.CancelledError):
-                pass
-        t1 = self.session.clock.now()
-        audio_after = 0.0
-        if self.last_audio_sent is not None and self.last_audio_sent > t0:
-            audio_after = self.last_audio_sent - t0
+        old, self.playback = self.playback, None
+        assert old is not None
+        old.stop.set()
+        cancelled = self.session.scheduler.cancel_session(self.session.id, "barge-in")
+        report = asyncio.create_task(self._report_barge_in(cause, t0, old, cancelled))
+        self.reports.add(report)
+        report.add_done_callback(self.reports.discard)
+
+    async def _report_barge_in(self, cause: str, t0: float, old: Playback, cancelled: int) -> None:
+        if old.task is not None:
+            await asyncio.wait([old.task])
         await self.session.event(
             "barge_in",
             cause=cause,
-            jobs_cancelled=n,
-            latency_ms=(t1 - t0) * 1000.0,
-            audio_after_ms=audio_after * 1000.0,
+            jobs_cancelled=cancelled,
+            latency_ms=(self.session.clock.now() - t0) * 1000.0,
+            unplayed_ms=max(0.0, old.until - t0) * 1000.0,
         )
 
     # -- turns --------------------------------------------------------------
 
     async def _start_turn(self, pcm: bytes | None = None, text: str | None = None) -> None:
         self.turn += 1
-        self.turn_task = asyncio.create_task(self._run_turn(self.turn, pcm, text))
+        play = self.playback = Playback()
+        play.task = asyncio.create_task(self._run_turn(self.turn, play, pcm, text))
+        self.tasks.add(play.task)
+        play.task.add_done_callback(self.tasks.discard)
 
-    def _live(self, turn: int) -> bool:
-        return self.turn == turn and not self.session.closed
-
-    async def _run_turn(self, turn: int, pcm: bytes | None, text: str | None) -> None:
+    async def _run_turn(self, turn: int, play: Playback, pcm: bytes | None, text: str | None):
         s = self.session
-        self.turn_active = True
-        self.last_audio_sent = None
         turn_id = f"{s.id}/t{turn}"
         t_start = s.clock.now()
-        records = []
         try:
             await s.event("turn_start", turn=turn_id, input="audio" if pcm is not None else "text")
             if pcm is not None:
@@ -150,7 +164,7 @@ class VoiceHandler(Handler):
                 )
                 parts: list[str] = []
                 async for seg in stt:
-                    if not self._live(turn):
+                    if play.stop.is_set():
                         break
                     parts.append(str(seg.get("text", "")).strip())
                     await s.send(
@@ -162,9 +176,8 @@ class VoiceHandler(Handler):
                         }
                     )
                 rec = await stt.wait()
-                records.append(rec)
                 await s.send_record(rec)
-                if not self._live(turn) or rec.outcome != "done":
+                if play.stop.is_set() or rec.outcome != "done":
                     await s.send({"type": "done", "request": turn_id, "cancelled": True})
                     return
                 text = " ".join(p for p in parts if p)
@@ -188,12 +201,12 @@ class VoiceHandler(Handler):
                 deadline_on="first_output",
             )
             sentences: asyncio.Queue[JobHandle | None] = asyncio.Queue()
-            pump = asyncio.create_task(self._pump_audio(turn, turn_id, t_start, sentences, records))
+            pump = asyncio.create_task(self._pump_audio(play, turn_id, t_start, sentences))
             reply = ""
             buffer = ""
             n_sent = 0
             async for token in llm:
-                if not self._live(turn):
+                if play.stop.is_set():
                     break
                 token = str(token)
                 reply += token
@@ -202,33 +215,34 @@ class VoiceHandler(Handler):
                 cut = _sentence_cut(buffer)
                 if cut is not None:
                     sentence, buffer = buffer[:cut].strip(), buffer[cut:]
-                    if sentence:
-                        sentences.put_nowait(self._submit_tts(turn_id, n_sent, sentence))
+                    if sentence and not play.stop.is_set():
+                        sentences.put_nowait(self._submit_tts(play, turn_id, n_sent, sentence))
                         n_sent += 1
             rec = await llm.wait()
-            records.append(rec)
             await s.send_record(rec)
-            if self._live(turn) and buffer.strip() and rec.outcome == "done":
-                sentences.put_nowait(self._submit_tts(turn_id, n_sent, buffer.strip()))
+            if not play.stop.is_set() and buffer.strip() and rec.outcome == "done":
+                sentences.put_nowait(self._submit_tts(play, turn_id, n_sent, buffer.strip()))
                 n_sent += 1
             sentences.put_nowait(None)
             await pump
-            if self._live(turn) and rec.outcome == "done":
+            if not play.stop.is_set() and rec.outcome == "done":
                 self.history.append({"role": "user", "content": text})
                 self.history.append({"role": "assistant", "content": reply.strip()})
                 await s.send({"type": "done", "request": turn_id, "cancelled": False})
             else:
                 await s.send({"type": "done", "request": turn_id, "cancelled": True})
         finally:
-            if self.turn == turn:
-                self.turn_active = False
+            if self.playback is play:
+                self.playback = None
 
-    def _submit_tts(self, turn_id: str, index: int, sentence: str) -> JobHandle:
+    def _submit_tts(self, play: Playback, turn_id: str, index: int, sentence: str) -> JobHandle:
+        # A later sentence is due when the audio before it has been played.
+        already_covered = play.until - self.session.clock.now()
         return self.session.submit(
             "tts",
             "tts",
             {"text": sentence},
-            self.session.budget("tts", 200),
+            max(self.session.budget("tts", 200), already_covered),
             request_id=f"{turn_id}/tts{index}",
             pace=0.2,
             deadline_on="first_output",
@@ -236,48 +250,58 @@ class VoiceHandler(Handler):
 
     async def _pump_audio(
         self,
-        turn: int,
+        play: Playback,
         turn_id: str,
         t_start: float,
         sentences: asyncio.Queue[JobHandle | None],
-        records: list[Any],
     ) -> None:
+        """Send audio at the speed it is played, at most ``lead_s`` ahead.
+
+        The turn lasts as long as the listener hears it, so speech that
+        interrupts a reply is seen as an interruption even when the models
+        finished long ago, and little audio is left over in the client.
+        """
         s = self.session
-        first_audio_sent = False
-        while True:
-            handle = await sentences.get()
-            if handle is None:
-                return
+        rate = s.output_sample_rate
+        slice_bytes = int(rate * SLICE_S) * 2
+        while (handle := await sentences.get()) is not None:
             started = False
             async for chunk in handle:
-                if not self._live(turn):
+                for i in range(0, len(chunk), slice_bytes):
+                    await play.wait(play.until - self.lead_s - s.clock.now())
+                    if play.stop.is_set():
+                        break
+                    if not started:
+                        started = True
+                        await s.send({"type": "audio_start", "request": handle.id})
+                    piece = chunk[i : i + slice_bytes]
+                    await s.send_audio(piece)
+                    now = s.clock.now()
+                    if play.until == 0.0:
+                        await self._first_audio(turn_id, t_start, now)
+                    else:
+                        play.gap_s += max(0.0, now - play.until)
+                    play.until = max(now, play.until) + len(piece) / 2 / rate
+                if play.stop.is_set():
                     break
-                if not started:
-                    started = True
-                    await s.send({"type": "audio_start", "request": handle.id})
-                await s.send_audio(chunk)
-                now = s.clock.now()
-                self.last_audio_sent = now
-                if not first_audio_sent:
-                    first_audio_sent = True
-                    from_turn = now - t_start
-                    from_speech = (
-                        now - self._speech_end_wall if self._speech_end_wall is not None else None
-                    )
-                    budget = s.options.deadline_ms / 1000.0
-                    await s.event(
-                        "first_audio",
-                        turn=turn_id,
-                        from_turn_start_ms=from_turn * 1000.0,
-                        from_speech_end_ms=None if from_speech is None else from_speech * 1000.0,
-                        deadline_ms=s.options.deadline_ms,
-                        met=from_turn <= budget,
-                    )
             rec = await handle.wait()
-            records.append(rec)
-            if started and self._live(turn):
+            if started and not play.stop.is_set():
                 await s.send({"type": "audio_end", "request": handle.id})
             await s.send_record(rec)
+        await play.wait(play.until - s.clock.now())
+        if not play.stop.is_set():
+            await s.event("playback_end", turn=turn_id, gap_ms=play.gap_s * 1000.0)
+
+    async def _first_audio(self, turn_id: str, t_start: float, now: float) -> None:
+        elapsed_ms = (now - t_start) * 1000.0
+        deadline_ms = self.session.options.deadline_ms
+        await self.session.event(
+            "first_audio",
+            turn=turn_id,
+            from_turn_start_ms=elapsed_ms,
+            deadline_ms=deadline_ms,
+            met=elapsed_ms <= deadline_ms,
+        )
 
 
 def _sentence_cut(text: str) -> int | None:

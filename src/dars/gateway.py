@@ -37,7 +37,9 @@ class Session:
         scheduler: Scheduler,
         send_json: Callable[[dict[str, Any]], Awaitable[None]],
         send_bytes: Callable[[bytes], Awaitable[None]],
+        output_sample_rate: int = 24000,
     ) -> None:
+        self.output_sample_rate = output_sample_rate
         self.id = session_id
         self.options = options
         self.scheduler = scheduler
@@ -215,6 +217,7 @@ class Gateway:
                 self.scheduler,
                 lambda f: ws.send(protocol.dumps(f)),
                 ws.send,
+                self.output_sample_rate,
             )
             self.sessions[session_id] = session
             handler = self.handlers[options.mode](session)

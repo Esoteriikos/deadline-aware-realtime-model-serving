@@ -155,3 +155,55 @@ async def test_cancel_frame_interrupts_like_speech(gateway: Gateway):
         got.append(await c.recv(timeout=5))  # the barge_in event follows the done frame
     barge = [f for f in by_type(got, "event") if f["kind"] == "barge_in"]
     assert barge and barge[0]["cause"] == "cancel_frame"
+
+
+async def talk_until(c: Connection, kind: str, timeout: float = 10) -> list:
+    got = []
+    while not (got and isinstance(got[-1], dict) and got[-1].get("kind") == kind):
+        got.append(await c.recv(timeout=timeout))
+    return got
+
+
+def seconds_of(frames_) -> float:
+    return duration_s(b"".join(f for f in frames_ if isinstance(f, bytes)), 22050)
+
+
+async def test_reply_is_sent_at_playback_speed_with_a_small_lead(gateway: Gateway):
+    clock = asyncio.get_running_loop().time
+    async with Connection(gateway.url, StartOptions(mode="voice")) as c:
+        await c.send_text("hello")
+        heard = await talk_until(c, "first_audio")
+        t0 = clock()
+        rest = await talk_until(c, "playback_end")
+        took = clock() - t0
+    audio_s = seconds_of(heard + rest)
+    assert audio_s > 1.0  # the doubles finish the whole reply in a fraction of that
+    assert took == pytest.approx(audio_s, abs=0.25)
+    assert rest[-1]["gap_ms"] < 60
+
+
+async def test_interrupting_a_finished_reply_that_is_still_playing(gateway: Gateway):
+    async with Connection(gateway.url, StartOptions(mode="voice")) as c:
+        await c.send_text("hello")
+        await talk_until(c, "first_audio")
+        await asyncio.sleep(0.6)  # by now every model is done, but not the audio
+        assert all(r.outcome == "done" for r in gateway.scheduler.trace.records)
+        await c.cancel()
+        got = await talk_until(c, "barge_in")
+    assert got[-1]["jobs_cancelled"] == 0
+    assert 0 < got[-1]["unplayed_ms"] <= 400
+    assert seconds_of(got) < 1.2
+
+
+async def test_input_is_heard_while_interrupted_work_drains(gateway: Gateway):
+    """Without cancellation the old reply runs to its end; the new turn must not wait."""
+    gateway.scheduler.honor_cancel = False
+    gateway.scheduler.resources["llm"].workers[0].step_seconds = 0.06  # 1.5 s per reply
+    async with Connection(gateway.url, StartOptions(mode="voice")) as c:
+        await c.send_text("hello")
+        await talk_until(c, "first_audio")
+        await c.send_text("again")
+        got = await talk_until(c, "barge_in")
+    kinds = [f["kind"] for f in by_type(got, "event")]
+    assert kinds.index("turn_start") < kinds.index("barge_in")
+    assert got[-1]["latency_ms"] > 300

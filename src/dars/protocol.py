@@ -25,6 +25,13 @@ Gateway to client::
     {"type": "stage", "record": {...}}         a finished StageRecord
     {"type": "event", "kind": "...", "t": 0.0, ...}
     {"type": "done", "request": "..."}
+
+Reply audio is sent at playback speed, slightly ahead. On a ``barge_in``
+event, or a ``done`` with ``cancelled``, the client drops what it has not
+played yet.
+
+Always possible::
+
     {"type": "error", "message": "..."}
 """
 
