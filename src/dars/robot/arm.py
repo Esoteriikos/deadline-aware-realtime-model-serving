@@ -7,6 +7,10 @@ target drifts, so acting on an old plan costs accuracy.
 
 from __future__ import annotations
 
+import asyncio
+from concurrent.futures import ThreadPoolExecutor
+from copy import copy
+
 import mujoco
 import numpy as np
 
@@ -79,6 +83,7 @@ class ReachArm:
         self.target_speed = target_speed
         self.low, self.high = self.model.jnt_range.T
         self._renderer: mujoco.Renderer | None = None
+        self._cameras = ThreadPoolExecutor(1, thread_name_prefix="cameras")
         self.reset(seed)
 
     def reset(self, seed: int) -> None:
@@ -122,11 +127,21 @@ class ReachArm:
         return float(np.linalg.norm(self.data.site("tip").xpos - self.data.mocap_pos[0]))
 
     def images(self) -> dict[str, np.ndarray]:
+        """What the cameras see now. Waits for the picture."""
+        return self._cameras.submit(self._render, copy(self.data)).result()
+
+    async def images_async(self) -> dict[str, np.ndarray]:
+        """What the cameras see now, rendered while the arm moves on."""
+        loop = asyncio.get_running_loop()
+        return await loop.run_in_executor(self._cameras, self._render, copy(self.data))
+
+    def _render(self, data: mujoco.MjData) -> dict[str, np.ndarray]:
+        # An OpenGL context belongs to one thread, so everything happens in this one.
         if self._renderer is None:
             self._renderer = mujoco.Renderer(self.model, 256, 256)
         out = {}
         for name in CAMERAS:
-            self._renderer.update_scene(self.data, camera=name)
+            self._renderer.update_scene(data, camera=name)
             out[name] = self._renderer.render().copy()
         return out
 
@@ -148,5 +163,6 @@ class ReachArm:
 
     def close(self) -> None:
         if self._renderer is not None:
-            self._renderer.close()
+            self._cameras.submit(self._renderer.close).result()
             self._renderer = None
+        self._cameras.shutdown()
