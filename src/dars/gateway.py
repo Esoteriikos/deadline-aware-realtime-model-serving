@@ -26,6 +26,8 @@ from dars.trace import StageRecord
 
 log = logging.getLogger(__name__)
 
+MAX_FRAME = 4 * 2**20  # bytes; three camera frames need about 60 kB
+
 
 class Session:
     """What a handler sees: identity, options, the scheduler and a way to send."""
@@ -177,7 +179,14 @@ class Gateway:
 
     async def start(self) -> None:
         await self.scheduler.start()
-        self.server = await serve(self._connection, self.host, self.port, max_size=None)
+        self.server = await serve(
+            self._connection,
+            self.host,
+            self.port,
+            max_size=MAX_FRAME,
+            ping_interval=5,  # finds clients that vanished without a goodbye
+            ping_timeout=10,
+        )
         log.info("gateway listening on %s", self.url)
 
     async def stop(self) -> None:
@@ -215,6 +224,8 @@ class Gateway:
             if options.mode not in self.handlers:
                 raise ValueError(f"unknown mode {options.mode!r}")
             session_id = options.session or uuid.uuid4().hex[:8]
+            if session_id in self.sessions:
+                raise ValueError(f"session {session_id!r} is already connected")
             session = Session(
                 session_id,
                 options,

@@ -19,14 +19,20 @@ class Connection:
         self.ready: dict[str, Any] = {}
 
     async def __aenter__(self) -> Connection:
-        self.ws = await connect(self.url, max_size=None)
+        await self.open()
+        return self
+
+    async def open(self) -> None:
+        """Connect and start a session. Call it again after the connection was lost."""
+        self.ws = await connect(
+            self.url, max_size=None, open_timeout=5, ping_interval=5, ping_timeout=10
+        )
         await self.ws.send(protocol.dumps(self.options.to_frame()))
-        first = await self.ws.recv()
+        first = await asyncio.wait_for(self.ws.recv(), 10)
         frame = protocol.loads(first)
         if frame["type"] == "error":
             raise RuntimeError(frame["message"])
         self.ready = frame
-        return self
 
     async def __aexit__(self, *exc: object) -> None:
         if self.ws is not None:

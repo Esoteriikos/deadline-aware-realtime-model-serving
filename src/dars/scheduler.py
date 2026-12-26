@@ -166,6 +166,7 @@ class _Resource:
         self.name = name
         self.workers = workers
         self.slots = max((w.slots for w in workers), default=1)
+        self.stuck = 0  # slots held by a step that has timed out
         self.jobs: list[_Job] = []
         self.wake = asyncio.Event()
         self.tasks: list[asyncio.Task[None]] = []
@@ -288,6 +289,9 @@ class Scheduler:
         job.record.detail["deadline_on"] = deadline_on
         self.trace.add_record(job.record)
         res.jobs.append(job)
+        if res.stuck >= res.slots:
+            self._fail(job, f"{resource} is not responding")
+            return job.handle
         if self.admission and droppable and self.order == "slack":
             now = self.clock.now()
             ahead = sum(
@@ -356,6 +360,10 @@ class Scheduler:
                 task = asyncio.ensure_future(aclose())
                 task.add_done_callback(_swallow)
 
+    def _fail(self, job: _Job, error: str) -> None:
+        job.record.detail["error"] = error
+        self._finish(job, "failed")
+
     def _pick(self, res: _Resource) -> _Job | None:
         while True:
             candidates = [j for j in res.jobs if not j.finished and not j.running]
@@ -394,17 +402,24 @@ class Scheduler:
             if job.gen is None:
                 job.record.started = now
                 job.gen = job.worker.run(job.inputs, job.token)
+            step = asyncio.ensure_future(job.gen.__anext__())
             try:
-                out = await job.gen.__anext__()
+                await asyncio.wait([step], timeout=job.worker.step_timeout_s)
+                if not step.done():
+                    await self._hung(job, step)
+                    return
+                out = step.result()
+            except asyncio.CancelledError:  # the scheduler is stopping
+                step.cancel()
+                raise
             except StopAsyncIteration:
                 job.running = False
                 self._finish(job, "cancelled" if job.token.cancelled else "done")
                 return
             except Exception as exc:  # noqa: BLE001 - worker failure is an outcome
                 log.exception("worker %s failed on %s", job.resource, job.id)
-                job.record.detail["error"] = repr(exc)
                 job.running = False
-                self._finish(job, "failed")
+                self._fail(job, repr(exc))
                 return
             t = self.clock.now()
             if job.record.first_output is not None and t > job.effective_deadline():
@@ -421,9 +436,25 @@ class Scheduler:
         finally:
             job.running = False
 
+    async def _hung(self, job: _Job, step: asyncio.Future[Any]) -> None:
+        """Give up on the job, but hold its slot: the model is still busy with it."""
+        res = self.resources[job.resource]
+        log.error("%s: no output from %s within the time limit", job.resource, job.id)
+        self._fail(job, f"no output within {job.worker.step_timeout_s:g} s")
+        res.stuck += 1
+        try:
+            if res.stuck >= res.slots:
+                for waiting in [j for j in res.live_jobs() if not j.running]:
+                    self._fail(waiting, f"{job.resource} is not responding")
+            await asyncio.wait([step])
+            _swallow(step)
+            log.warning("%s: responding again", job.resource)
+        finally:
+            res.stuck -= 1
+
 
 def _swallow(task: asyncio.Future[Any]) -> None:
     try:
         task.result()
-    except Exception:  # noqa: BLE001
+    except (Exception, asyncio.CancelledError):  # noqa: BLE001
         pass

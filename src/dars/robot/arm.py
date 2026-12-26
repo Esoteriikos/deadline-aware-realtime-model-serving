@@ -12,6 +12,7 @@ import numpy as np
 
 CAMERAS = ("camera1", "camera2", "camera3")
 JOINTS = 6
+MAX_STEP = 0.25  # radians a joint target may move in one tick
 HOME = np.array([0.0, -0.6, 1.2, 0.6, 0.0, 0.2])
 
 _XML = """
@@ -130,12 +131,14 @@ class ReachArm:
         return out
 
     def command(self, action: list[float] | np.ndarray) -> None:
-        """Set joint targets, clipped to the joint limits."""
-        self.data.ctrl[:] = np.clip(np.asarray(action, dtype=float), self.low, self.high)
+        """Set joint targets, clipped to the joint limits and to ``MAX_STEP`` per tick."""
+        old = self.data.ctrl
+        step = np.clip(np.asarray(action, dtype=float) - old, -MAX_STEP, MAX_STEP)
+        self.data.ctrl[:] = np.clip(old + step, self.low, self.high)
 
     def brake(self) -> None:
         """Safe stop: hold the joints where they are now."""
-        self.command(self.data.qpos)
+        self.data.ctrl[:] = np.clip(self.data.qpos, self.low, self.high)
 
     def tick(self) -> None:
         """Advance one control period."""
