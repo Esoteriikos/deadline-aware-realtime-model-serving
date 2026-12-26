@@ -180,7 +180,9 @@ class Scheduler:
         order: Order = "slack",
         admission: bool = True,
         honor_cancel: bool = True,
+        own_workers: bool = True,
     ) -> None:
+        self.own_workers = own_workers  # load models on start and release them on stop
         self.clock = clock or Clock()
         self.trace = trace or Trace()
         self.order: Order = order
@@ -204,7 +206,7 @@ class Scheduler:
             return
         self._started = True
         for r in self.resources.values():
-            for w in r.workers:
+            for w in r.workers if self.own_workers else ():
                 await w.warmup()
             for slot in range(r.slots):
                 r.tasks.append(asyncio.create_task(self._run_slot(r), name=f"{r.name}[{slot}]"))
@@ -221,7 +223,7 @@ class Scheduler:
                 except (asyncio.CancelledError, Exception):
                     pass
             r.tasks.clear()
-            for w in r.workers:
+            for w in r.workers if self.own_workers else ():
                 await w.close()
         self._started = False
 

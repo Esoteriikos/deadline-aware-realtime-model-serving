@@ -64,7 +64,32 @@ def build_parser() -> argparse.ArgumentParser:
     demos.add_argument("root", help="new folder for the dataset")
     demos.add_argument("--episodes", type=int, default=100)
     demos.set_defaults(func=cmd_robot_demos)
+
+    recs = sub.add_parser("make-recordings", help="speak the conversations to compare on")
+    recs.add_argument("folder", nargs="?", default="recordings")
+    recs.add_argument("--device", default="cuda")
+    recs.set_defaults(func=cmd_make_recordings)
+
+    voice = sub.add_parser("compare-voice", help="deadlines against arrival order, on replays")
+    voice.add_argument("--recordings", default="recordings", help="folder of JSONL recordings")
+    voice.add_argument("--sessions", type=_ints, default=[1, 2, 4, 8, 16], help="e.g. 1,2,4")
+    voice.add_argument("--repeats", type=int, default=3)
+    voice.add_argument("--out", default="results/voice.json")
+    add_worker_args(voice)
+    voice.set_defaults(func=cmd_compare_voice, order="slack")
+
+    arm = sub.add_parser("compare-robot", help="task success as policy latency rises")
+    arm.add_argument("--latencies", type=_ints, default=[20, 50, 100, 200, 350, 500], help="ms")
+    arm.add_argument("--episodes", type=int, default=20, help="per latency and mode")
+    arm.add_argument("--task", default="Reach the red target.")
+    arm.add_argument("--out", default="results/robot.json")
+    add_worker_args(arm)
+    arm.set_defaults(func=cmd_compare_robot, order="slack", workers="policy")
     return parser
+
+
+def _ints(text: str) -> list[int]:
+    return [int(x) for x in text.split(",")]
 
 
 def add_scheduler_args(p: argparse.ArgumentParser) -> None:
@@ -118,7 +143,7 @@ def make_workers(args: argparse.Namespace) -> list:
         "llm": lambda: VLLMWorker(
             args.llm_model,
             gpu_memory_utilization=args.llm_memory,
-            priority=args.order == "slack",
+            use_deadlines=args.order == "slack",
         ),
         "tts": lambda: KokoroWorker(args.tts_voice, device=args.device),
         "policy": lambda: SmolVLAWorker(args.policy, device=args.device),
@@ -264,6 +289,47 @@ def cmd_robot_demos(args: argparse.Namespace) -> int:
 
     record_demonstrations(args.root, episodes=args.episodes)
     print(f"{args.episodes} episodes written to {args.root}")
+    return 0
+
+
+def cmd_make_recordings(args: argparse.Namespace) -> int:
+    from dars.compare.recordings import make_recordings
+
+    for path in asyncio.run(make_recordings(args.folder, device=args.device)):
+        print(path)
+    return 0
+
+
+def cmd_compare_voice(args: argparse.Namespace) -> int:
+    from pathlib import Path
+
+    from dars.compare.common import markdown, write_results
+    from dars.compare.voice import COLUMNS, compare
+    from dars.recording import Recording
+
+    paths = sorted(Path(args.recordings).glob("*.jsonl"))
+    if not paths:
+        raise SystemExit(f"no recordings in {args.recordings}; run: dars make-recordings")
+    recordings = [Recording.load(p) for p in paths]
+    workers = make_workers(args)
+    rows = asyncio.run(compare(workers, recordings, args.sessions, args.repeats, report=print))
+    write_results(args.out, rows, recordings=[p.name for p in paths], repeats=args.repeats)
+    print(markdown(rows, COLUMNS))
+    print(f"written to {args.out}")
+    return 0
+
+
+def cmd_compare_robot(args: argparse.Namespace) -> int:
+    from dars.compare.common import markdown, write_results
+    from dars.compare.robot import COLUMNS, compare
+
+    (policy,) = make_workers(args)
+    rows, episodes = asyncio.run(
+        compare(policy, args.latencies, args.episodes, task=args.task, report=print)
+    )
+    write_results(args.out, rows, policy=args.policy, episodes=episodes)
+    print(markdown(rows, COLUMNS))
+    print(f"written to {args.out}")
     return 0
 
 
