@@ -211,3 +211,41 @@ async def test_trace_roundtrip_and_summary(sched: Scheduler, tmp_path):
     summary = loaded.summary()
     assert summary["gen"]["done"] == 3 and summary["gen"]["missed"] == 0
     assert summary["gen"]["first_output_ms"]["p50"] >= STEP * 1000 * 0.5
+
+
+async def test_first_output_deadline_is_met_by_the_first_step(sched: Scheduler):
+    now = sched.clock.now()
+    h = sched.submit(
+        "s1",
+        "llm",
+        "fake",
+        {"steps": 10},
+        deadline=now + STEP * 3,
+        deadline_on="first_output",
+        pace=STEP * 2,
+    )
+    await collect(h)
+    assert h.outcome == "done"
+    assert h.record.met is True  # first token arrived in time, the rest paced
+    assert h.record.ended > h.record.deadline  # the whole stream took longer
+    assert h.record.detail.get("late_steps", 0) <= 1
+
+
+async def test_paced_stream_yields_to_a_new_urgent_job(sched: Scheduler):
+    now = sched.clock.now()
+    order: list[str] = []
+    # Paced far slower than the step time: after its first token it has slack.
+    stream = sched.submit(
+        "s1",
+        "llm",
+        "fake",
+        {"steps": 6, "label": "tok"},
+        deadline=now + 1,
+        deadline_on="first_output",
+        pace=STEP * 4,
+    )
+    await asyncio.sleep(STEP * 1.5)
+    urgent = sched.submit("s2", "stt", "fake", {"steps": 1, "label": "stt"}, deadline=now + 0.1)
+    await asyncio.gather(collect(stream, order), collect(urgent, order))
+    assert order.index("stt-0") <= 2
+    assert urgent.record.met is True

@@ -31,6 +31,19 @@ def build_parser() -> argparse.ArgumentParser:
     )
     serve.add_argument("--trace", default=None, help="write the trace JSON here on exit")
     serve.set_defaults(func=cmd_serve)
+
+    talk = sub.add_parser("talk", help="speak WAV files or text to a running gateway")
+    talk.add_argument("utterances", nargs="+", help="WAV paths or text; later ones interrupt")
+    talk.add_argument("--url", default="ws://127.0.0.1:8765")
+    talk.add_argument("--out", default=None, help="write the reply audio to this WAV")
+    talk.add_argument("--trace", default=None, help="write the stage records as a trace JSON")
+    talk.add_argument("--rate", type=float, default=1.0, help="speak this many times real time")
+    talk.add_argument("--interrupt-after", type=float, default=0.3, help="seconds into reply")
+    talk.add_argument("--deadline-ms", type=float, default=1500.0)
+    talk.add_argument("--budget", action="append", default=[], help="stage=ms, repeatable")
+    talk.add_argument("--text-hint", default=None, help="what the fake STT should 'hear'")
+    talk.add_argument("--max-tokens", type=int, default=48)
+    talk.set_defaults(func=cmd_talk)
     return parser
 
 
@@ -58,13 +71,14 @@ def make_scheduler(args: argparse.Namespace, workers):
 
 def make_workers(kind: str):
     from dars.workers.fake import FakeWorker
+    from dars.workers.fake_voice import FakeLLM, FakeSTT, FakeTTS
 
     if kind == "fake":
         return [
             FakeWorker("fake", step_seconds=0.02),
-            FakeWorker("stt", step_seconds=0.05, default_steps=1),
-            FakeWorker("llm", step_seconds=0.02, default_steps=20),
-            FakeWorker("tts", step_seconds=0.03, default_steps=1),
+            FakeSTT(),
+            FakeLLM(step_seconds=0.02),
+            FakeTTS(step_seconds=0.03),
             FakeWorker("policy", step_seconds=0.03, default_steps=1),
         ]
     raise SystemExit(f"workers {kind!r} are not available yet")
@@ -91,6 +105,52 @@ def cmd_serve(args: argparse.Namespace) -> int:
         asyncio.run(run())
     except KeyboardInterrupt:
         pass
+    return 0
+
+
+def cmd_talk(args: argparse.Namespace) -> int:
+    from dars.protocol import StartOptions
+    from dars.voice.client import format_report, load_utterance, save_reply, talk
+
+    budgets = {}
+    for spec in args.budget:
+        stage, _, ms = spec.partition("=")
+        budgets[stage] = float(ms)
+    options = StartOptions(
+        mode="voice",
+        deadline_ms=args.deadline_ms,
+        budgets_ms=budgets,
+        options={"max_tokens": args.max_tokens}
+        | ({"text_hint": args.text_hint} if args.text_hint else {}),
+    )
+    utterances = [load_utterance(u) for u in args.utterances]
+    printed = {"tokens": False}
+
+    def on_frame(frame) -> None:
+        if isinstance(frame, dict) and frame["type"] == "token":
+            print(frame["text"], end="", flush=True)
+            printed["tokens"] = True
+        elif isinstance(frame, dict) and frame["type"] == "done" and printed["tokens"]:
+            print(flush=True)
+            printed["tokens"] = False
+
+    result = asyncio.run(
+        talk(
+            args.url,
+            utterances,
+            options,
+            rate=args.rate,
+            interrupt_after_s=args.interrupt_after,
+            on_frame=on_frame,
+        )
+    )
+    print(format_report(result))
+    if args.out:
+        save_reply(result, args.out)
+        print(f"reply audio written to {args.out}")
+    if args.trace:
+        result.trace().save(args.trace)
+        print(f"trace written to {args.trace}")
     return 0
 
 

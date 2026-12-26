@@ -97,8 +97,12 @@ class _Job:
         budget: float | None,
         seq: int,
         worker: Worker,
+        pace: float | None = None,
+        deadline_on: str = "end",
     ) -> None:
         self.scheduler = scheduler
+        self.pace = pace
+        self.deadline_on = deadline_on
         self.id = job_id
         self.session_id = session_id
         self.resource = resource
@@ -123,17 +127,32 @@ class _Job:
         self.handle = JobHandle(self)
 
     def remaining_estimate(self) -> float:
+        if self.pace is not None and self.record.first_output is not None:
+            # Streaming at a pace: what matters is the next step.
+            return self.step_estimate
         if self.steps_estimate is None:
             return self.step_estimate
         left = max(1, self.steps_estimate - self.record.steps)
         return left * self.step_estimate
+
+    def effective_deadline(self) -> float:
+        """Deadline of the next step.
+
+        Before the first output it is the submitted deadline. For a paced
+        stream (one token every ``pace`` seconds, say) it then advances by
+        ``pace`` per step so the stream keeps up with playback.
+        """
+        first = self.record.first_output
+        if self.pace is None or first is None:
+            return self.record.deadline
+        return first + self.record.steps * self.pace
 
     def key(self, order: Order) -> float:
         if order == "fifo":
             return float(self.seq)
         # Least slack first. ``now`` is the same for every candidate, so the
         # deadline minus remaining work orders them correctly.
-        return self.record.deadline - self.remaining_estimate()
+        return self.effective_deadline() - self.remaining_estimate()
 
 
 class _Resource:
@@ -220,8 +239,16 @@ class Scheduler:
         deadline: float,
         budget: float | None = None,
         request_id: str | None = None,
+        pace: float | None = None,
+        deadline_on: Literal["end", "first_output"] = "end",
     ) -> JobHandle:
-        """Queue work. ``deadline`` is absolute on the scheduler clock."""
+        """Queue work.
+
+        ``deadline`` is absolute on the scheduler clock. With
+        ``deadline_on="first_output"`` the deadline is met when the first
+        output arrives in time (a streaming stage such as a language model);
+        ``pace`` then sets how often later steps are due.
+        """
         if resource not in self.resources:
             raise KeyError(f"no worker for resource {resource!r}")
         res = self.resources[resource]
@@ -238,7 +265,12 @@ class Scheduler:
             budget,
             seq,
             res.workers[0],
+            pace=pace,
+            deadline_on=deadline_on,
         )
+        if pace is not None:
+            job.record.detail["pace"] = pace
+        job.record.detail["deadline_on"] = deadline_on
         self.trace.add_record(job.record)
         res.jobs.append(job)
         if self.admission and self.order == "slack":
@@ -248,7 +280,11 @@ class Scheduler:
                 for j in res.live_jobs()
                 if j is not job and j.key(self.order) <= job.key(self.order)
             )
-            estimate = job.remaining_estimate()
+            # A streaming stage is judged on its first output, so admit it on
+            # the cost of one step; the rest is paced.
+            estimate = (
+                job.step_estimate if deadline_on == "first_output" else job.remaining_estimate()
+            )
             job.record.detail["admission"] = {"ahead_s": ahead, "estimate_s": estimate}
             if now + ahead + estimate > deadline:
                 self._finish(job, "rejected")
@@ -291,6 +327,9 @@ class Scheduler:
         job.finished = True
         now = self.clock.now()
         job.record.finish(now, outcome)  # type: ignore[arg-type]
+        if outcome == "done" and job.deadline_on == "first_output":
+            first = job.record.first_output if job.record.first_output is not None else now
+            job.record.met = first <= job.record.deadline
         if "cancel_requested" in job.record.detail and outcome == "cancelled":
             job.record.detail["cancel_latency"] = now - job.record.detail["cancel_requested"]
         res = self.resources[job.resource]
@@ -347,6 +386,8 @@ class Scheduler:
                 self._finish(job, "failed")
                 return
             t = self.clock.now()
+            if job.record.first_output is not None and t > job.effective_deadline():
+                job.record.detail["late_steps"] = job.record.detail.get("late_steps", 0) + 1
             job.record.steps += 1
             if job.record.first_output is None:
                 job.record.first_output = t

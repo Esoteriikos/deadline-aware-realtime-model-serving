@@ -77,6 +77,8 @@ class Session:
         inputs: dict[str, Any],
         budget_s: float,
         request_id: str | None = None,
+        pace: float | None = None,
+        deadline_on: str = "end",
     ) -> JobHandle:
         """Submit a stage whose deadline is ``budget_s`` from now."""
         now = self.clock.now()
@@ -88,6 +90,8 @@ class Session:
             deadline=now + budget_s,
             budget=budget_s,
             request_id=request_id,
+            pace=pace,
+            deadline_on=deadline_on,  # type: ignore[arg-type]
         )
 
 
@@ -156,6 +160,20 @@ async def _aenumerate(it):
 HandlerFactory = Callable[[Session], Handler]
 
 
+def default_handlers() -> dict[str, HandlerFactory]:
+    """Every mode this build knows. Imported lazily to avoid import cycles."""
+    from dars.voice.pipeline import VoiceHandler
+
+    handlers: dict[str, HandlerFactory] = {"fake": FakeHandler, "voice": VoiceHandler}
+    try:
+        from dars.robot.control import RobotHandler
+    except ImportError:
+        pass
+    else:
+        handlers["robot"] = RobotHandler
+    return handlers
+
+
 class Gateway:
     def __init__(
         self,
@@ -167,7 +185,7 @@ class Gateway:
         output_sample_rate: int = 22050,
     ) -> None:
         self.scheduler = scheduler
-        self.handlers: dict[str, HandlerFactory] = {"fake": FakeHandler}
+        self.handlers: dict[str, HandlerFactory] = default_handlers()
         if handlers:
             self.handlers.update(handlers)
         self.host = host
