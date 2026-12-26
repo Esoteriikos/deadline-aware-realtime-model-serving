@@ -120,8 +120,12 @@ function load(data) {
 }
 const stagesOf = () => [...new Set(jobs.map(j => j.stage))]
   .sort((a, b) => (STAGES.indexOf(a) + 99) % 99 - (STAGES.indexOf(b) + 99) % 99);
-const sessionsOf = () => [...new Set(jobs.map(j => j.session_id))]
-  .sort((a, b) => a.localeCompare(b, undefined, {numeric: true}));
+function sessionsOf() {  // robot-2 before robot-10, and whatever came first on top
+  const ids = [...new Set(jobs.map(j => j.session_id))], kind = id => id.replace(/\d+$/, '');
+  const kinds = [...new Set(ids.map(kind))];
+  return ids.sort((a, b) => kinds.indexOf(kind(a)) - kinds.indexOf(kind(b))
+    || a.localeCompare(b, undefined, {numeric: true}));
+}
 function queueOf(stage) {
   const steps = [];
   for (const j of jobs) if (j.stage === stage) {

@@ -33,8 +33,8 @@ jobs:
         run: |
           uv sync --locked --extra sim --extra browser
           uv run --no-sync playwright install --with-deps --only-shell chromium
-          uv run --no-sync dars robot --planner ik --robots 6 --seconds 10 --latency 250 --trace results/viewer-robots.json
-          uv run --no-sync dars view results/viewer-robots.json --png results/viewer.png
+          uv run --no-sync dars robot --planner ik --robots 3 --seconds 16 --latency 200 --burst 5 --burst-at 6 --burst-seconds 3 --seed 0 --trace results/viewer-burst.json
+          uv run --no-sync dars view results/viewer-burst.json --png results/viewer.png
       - uses: actions/upload-artifact@v4
         with:
           name: ${{ inputs.comparison }}

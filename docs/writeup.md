@@ -50,7 +50,13 @@ Each row has a test in `tests/test_failures.py`, along with forty sessions that 
 
 `dars ui` shows a trace on one screen: when each request waited, ran and was due, what was dropped, cancelled or handed to the small model and why, how many requests were waiting, and for robots the arm's error below its plans.
 
-It also explains a number that averages hide. A plan covers 2.5 s, so six arms look safe as long as a round of six plans takes less than that. In the run shown in the README a round takes 1.5 s, and plans are already refused ([`results/viewer-robots.json`](../results/viewer-robots.json)). A plan that arrives late has fewer actions left, which gives the next request a shorter deadline, and the arm has to last on that remainder plus the 0.25 s it may hold. So by this reasoning a round may take about half of 2.75 s, not all of it.
+Two recorded runs are in the repository. Both use the inverse-kinematics planner on GitHub Actions. Open them with `dars ui results/viewer-burst.json results/viewer-overload.json`.
+
+**A burst** ([`viewer-burst.json`](../results/viewer-burst.json), the picture in the README). Three arms share a planner that takes 200 ms per plan, and five more join at 6 s for 3 s. 78 of 89 plans are on time. The other 11, 10 refused and 1 expired, were all asked for during the burst. One of the three regular arms stops for 0.85 s and then reaches its target again. The setup and seed were fixed before the run, and it was run once.
+
+**An overload** ([`viewer-overload.json`](../results/viewer-overload.json)). Six arms share a planner that takes 250 ms per plan, for 10 s. 39 of 66 plans are on time, 26 are refused and 1 is late, and five of the six arms stop at some point.
+
+The second run explains a number that averages hide. A plan covers 2.5 s, so six arms look safe as long as a round of six plans takes less than that. Here a round takes 1.5 s, and plans are already refused. A plan that arrives late has fewer actions left, which gives the next request a shorter deadline, and the arm has to last on that remainder plus the 0.25 s it may hold. So by this reasoning a round may take about half of 2.75 s, not all of it.
 
 ## Measurements
 

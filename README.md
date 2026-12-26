@@ -8,14 +8,16 @@ A model server that answers within a strict time limit, for spoken conversation 
 - **See why something was late.** An optional viewer shows every request against its deadline on one screen.
 - **It keeps going.** Hung models, crashes, dropped connections and bad input each have a test.
 
-![Deadline viewer: a timeline of six robots' plans with the error of each arm below them, the queue, latency percentiles, and a list of dropped plans with the reason for each](docs/viewer.png)
+![Deadline viewer: a timeline of plans for three robots and five guests that join for a few seconds, with the error of each arm below its plans, the queue, latency percentiles, and a list of refused plans with the reason for each](docs/viewer.png)
 
-*A real run of six MuJoCo arms sharing one planner, recorded on GitHub Actions. The planner is inverse kinematics that is told where the target is, and every plan is held back to 250 ms, slightly more than it can serve to six arms. Look at where a red cross, a refused plan, is followed by a grey and then a red band: the arm holds, stops safely, and picks up again with the next plan.*
+*A real run, recorded on GitHub Actions: three MuJoCo arms share one planner for 16 s, and a burst of five more arms joins at 6 s for 3 s. The planner is inverse kinematics that is told where the target is, with every plan held back to 200 ms. 78 of 89 plans were on time, and the other 11 were all asked for during the burst. Look at robot-1 around 9 s: its plans are refused, the arm holds (grey) and stops safely (red), and once the burst is over it is back on its target.*
 
 ```bash
-# in a clone, after: uv sync --extra sim
-uv run dars robot --planner ik --robots 6 --seconds 10 --latency 250 --trace trace.json
-uv run dars ui trace.json
+# opens this run and a second one, with six arms on an overloaded planner
+uv run dars ui results/viewer-burst.json results/viewer-overload.json
+# records a run like it
+uv run dars robot --planner ik --robots 3 --seconds 16 --latency 200 \
+    --burst 5 --burst-at 6 --burst-seconds 3 --trace trace.json
 ```
 
 **Measured with an inverse-kinematics planner on GitHub Actions** (4 cores, commit `b4ddca4`, commands under [Results](#results)):
