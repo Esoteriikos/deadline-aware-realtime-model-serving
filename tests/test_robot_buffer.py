@@ -56,5 +56,12 @@ def test_without_chunking_each_reply_gives_one_action():
 
 
 def test_image_round_trip():
-    image = np.arange(2 * 3 * 3, dtype=np.uint8).reshape(2, 3, 3)
-    assert (decode_image(encode_image(image)) == image).all()
+    ramp = np.linspace(0, 255, 64, dtype=np.uint8)
+    image = np.stack(
+        [np.tile(ramp, (64, 1)), np.tile(ramp[:, None], (1, 64)), np.zeros((64, 64))], 2
+    )
+    image = image.astype(np.uint8)
+    encoded = encode_image(image)
+    back = decode_image(encoded).astype(int)
+    assert back.shape == image.shape and abs(back - image).mean() < 4
+    assert len(encoded) < image.size / 2

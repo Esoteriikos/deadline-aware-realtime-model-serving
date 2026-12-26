@@ -53,7 +53,7 @@ async def drive(
         try:
             await asyncio.sleep(random.Random(seed).random())
             async with Connection(url, StartOptions(mode="robot", options={"task": task})) as c:
-                return await run_episode(c, arm, seed, seconds, cameras=cameras)
+                return await run_episode(c, arm, seed, seconds, cameras=cameras, scene=not cameras)
         finally:
             arm.close()
 

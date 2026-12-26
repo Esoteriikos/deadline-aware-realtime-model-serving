@@ -7,7 +7,7 @@ on:
     inputs:
       comparison:
         type: choice
-        options: [robot-latency, fleet]
+        options: [robot-latency, fleet, robot-network]
         required: true
 
 permissions:
@@ -25,6 +25,10 @@ jobs:
         run: uv run --no-sync dars compare-robot --planner ik --latencies 20,50,100,200,350,500,1000 --out results/robot-ik.json
       - if: inputs.comparison == 'fleet'
         run: uv run --no-sync dars compare-fleet --planner ik --latency 100 --out results/fleet-ik.json
+      - if: inputs.comparison == 'robot-network'  # renders the cameras, so it needs OpenGL
+        run: |
+          sudo apt-get update -q && sudo apt-get install -yq libegl1 libgles2 libgl1-mesa-dri
+          MUJOCO_GL=egl uv run --no-sync dars compare-network robot --planner ik --latency 100 --episodes 12 --out results/network-robot-ik.json
       - uses: actions/upload-artifact@v4
         with:
           name: ${{ inputs.comparison }}

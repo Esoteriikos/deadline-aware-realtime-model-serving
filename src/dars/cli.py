@@ -105,6 +105,26 @@ def build_parser() -> argparse.ArgumentParser:
     add_planner_arg(fleet)
     add_worker_args(fleet)
     fleet.set_defaults(func=cmd_compare_fleet, order="slack", workers="policy")
+
+    net = sub.add_parser("compare-network", help="the same work over worse and worse networks")
+    net.add_argument("path", choices=["voice", "robot"])
+    net.add_argument(
+        "--networks",
+        type=lambda s: s.split(","),
+        default=["local", "wifi", "mobile", "congested", "very poor"],
+        help="names from dars.network.PROFILES",
+    )
+    net.add_argument("--out", default=None, help="default: results/network-<path>.json")
+    net.add_argument("--recordings", default="recordings", help="voice: folder of recordings")
+    net.add_argument("--leads", type=_ints, default=[100, 300, 800], help="voice: audio lead, ms")
+    net.add_argument("--repeats", type=int, default=3, help="voice: runs of each recording")
+    net.add_argument("--episodes", type=int, default=20, help="robot: per network and variant")
+    net.add_argument("--latency", type=float, default=0.0, help="robot: pad each plan, ms")
+    net.add_argument("--parallel", type=int, default=1, help="robot: ik episodes side by side")
+    net.add_argument("--task", default="Reach the red target.")
+    add_planner_arg(net)
+    add_worker_args(net)
+    net.set_defaults(func=cmd_compare_network, order="slack", workers="policy")
     return parser
 
 
@@ -349,17 +369,22 @@ def cmd_make_recordings(args: argparse.Namespace) -> int:
     return 0
 
 
-def cmd_compare_voice(args: argparse.Namespace) -> int:
+def _load_recordings(folder: str) -> list:
     from pathlib import Path
 
-    from dars.compare.common import markdown, write_results
-    from dars.compare.voice import BASELINE_AND_OURS, COLUMNS, VARIANTS, compare
     from dars.recording import Recording
 
-    paths = sorted(Path(args.recordings).glob("*.jsonl"))
+    paths = sorted(Path(folder).glob("*.jsonl"))
     if not paths:
-        raise SystemExit(f"no recordings in {args.recordings}; run: dars make-recordings")
-    recordings = [Recording.load(p) for p in paths]
+        raise SystemExit(f"no recordings in {folder}; run: dars make-recordings")
+    return [Recording.load(p) for p in paths]
+
+
+def cmd_compare_voice(args: argparse.Namespace) -> int:
+    from dars.compare.common import markdown, write_results
+    from dars.compare.voice import BASELINE_AND_OURS, COLUMNS, VARIANTS, compare
+
+    recordings = _load_recordings(args.recordings)
     if args.ablate and not args.llm_small:
         raise SystemExit("--ablate needs --llm-small, or the fallback has nothing to fall back to")
     variants = tuple(VARIANTS) if args.ablate else BASELINE_AND_OURS
@@ -373,7 +398,7 @@ def cmd_compare_voice(args: argparse.Namespace) -> int:
             report=print,
         )
     )
-    write_results(args.out, rows, recordings=[p.name for p in paths], repeats=args.repeats)
+    write_results(args.out, rows, recordings=len(recordings), repeats=args.repeats)
     print(markdown(rows, COLUMNS))
     print(f"written to {args.out}")
     return 0
@@ -422,6 +447,44 @@ def cmd_compare_fleet(args: argparse.Namespace) -> int:
     write_results(args.out, rows, planner=name, latency_ms=args.latency, episodes=episodes)
     print(markdown(rows, COLUMNS))
     print(f"written to {args.out}")
+    return 0
+
+
+def cmd_compare_network(args: argparse.Namespace) -> int:
+    from dars.compare import network
+    from dars.compare.common import markdown, write_results
+
+    if args.path == "robot":
+        rows, episodes = asyncio.run(
+            network.compare_robot(
+                _planners(args, count=args.parallel if args.planner == "ik" else 1),
+                args.networks,
+                args.episodes,
+                latency_ms=args.latency,
+                task=args.task,
+                scene=args.planner == "ik",
+                report=print,
+            )
+        )
+        columns, detail = network.ROBOT_COLUMNS, {"planner": args.planner, "episodes": episodes}
+    else:
+        recordings = _load_recordings(args.recordings)
+        args.workers = "stt,llm,tts"
+        rows = asyncio.run(
+            network.compare_voice(
+                make_workers(args),
+                recordings,
+                args.networks,
+                args.leads,
+                args.repeats,
+                report=print,
+            )
+        )
+        columns, detail = network.VOICE_COLUMNS, {"repeats": args.repeats}
+    out = args.out or f"results/network-{args.path}.json"
+    write_results(out, rows, **detail)
+    print(markdown(rows, columns))
+    print(f"written to {out}")
     return 0
 
 

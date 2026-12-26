@@ -96,7 +96,13 @@ async def compare(
                         for seed in seeds:
                             async with Connection(g.url, options) as c:
                                 episode = run_episode(
-                                    c, arm, seed, seconds, planning=planning, cameras=cameras
+                                    c,
+                                    arm,
+                                    seed,
+                                    seconds,
+                                    planning=planning,
+                                    cameras=cameras,
+                                    scene=not cameras,
                                 )
                                 out.append(await episode)
                     return out
@@ -125,6 +131,7 @@ async def compare(
 def summarize(results: list[EpisodeResult]) -> dict[str, Any]:
     n = len(results)
     ticks = sum(r.ticks for r in results)
+    network = [r.network_ms for r in results if r.network_ms is not None]
     return {
         "episodes": n,
         "success %": round(100 * sum(r.success for r in results) / n, 1),
@@ -133,4 +140,5 @@ def summarize(results: list[EpisodeResult]) -> dict[str, Any]:
         "safe stops": sum(r.safe_stops for r in results),
         "held %": round(100 * sum(r.held_ticks for r in results) / ticks, 1),
         "late ticks %": round(100 * sum(r.late_ticks for r in results) / ticks, 1),
+        "network p50 ms": percentile(network, 0.5),
     }
