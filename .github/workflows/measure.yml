@@ -7,7 +7,7 @@ on:
     inputs:
       comparison:
         type: choice
-        options: [robot-latency, fleet, robot-network]
+        options: [robot-latency, fleet, robot-network, viewer-picture]
         required: true
 
 permissions:
@@ -29,7 +29,15 @@ jobs:
         run: |
           sudo apt-get update -q && sudo apt-get install -yq libegl1 libgles2 libgl1-mesa-dri
           MUJOCO_GL=egl uv run --no-sync dars compare-network robot --planner ik --latency 100 --episodes 12 --out results/network-robot-ik.json
+      - if: inputs.comparison == 'viewer-picture'
+        run: |
+          uv sync --locked --extra sim --extra browser
+          uv run --no-sync playwright install --with-deps --only-shell chromium
+          uv run --no-sync dars robot --planner ik --robots 6 --seconds 10 --latency 250 --trace results/viewer-robots.json
+          uv run --no-sync dars view results/viewer-robots.json --png results/viewer.png
       - uses: actions/upload-artifact@v4
         with:
           name: ${{ inputs.comparison }}
-          path: results/*.json
+          path: |
+            results/*.json
+            results/*.png

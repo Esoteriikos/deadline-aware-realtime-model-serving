@@ -48,9 +48,17 @@ def build_parser() -> argparse.ArgumentParser:
 
     view = sub.add_parser("view", help="show where the time went in a trace")
     view.add_argument("trace", help="trace JSON written by serve or talk")
-    view.add_argument("--html", default=None, help="write a timeline page here")
+    view.add_argument("--html", default=None, help="write the viewer with this trace as one page")
+    view.add_argument("--png", default=None, help="write a picture of it (extra: browser)")
+    view.add_argument("--hash", default="", help="png: a view copied from the address bar")
     view.add_argument("--session", action="append", default=None, help="only this session")
     view.set_defaults(func=cmd_view)
+
+    ui = sub.add_parser("ui", help="open the deadline viewer in a browser")
+    ui.add_argument("traces", nargs="*", help="trace JSON files, or folders of them")
+    ui.add_argument("--port", type=int, default=8791)
+    ui.add_argument("--no-open", action="store_true", help="only print the address")
+    ui.set_defaults(func=cmd_ui)
 
     robot = sub.add_parser("robot", help="run a MuJoCo arm against a running gateway")
     robot.add_argument("--url", default="ws://127.0.0.1:8790")
@@ -328,16 +336,42 @@ def cmd_view(args: argparse.Namespace) -> int:
     from pathlib import Path
 
     from dars.trace import Trace
-    from dars.viewer import render_html, table
+    from dars.viewer import render_html, save_picture, table
 
     trace = Trace.load(args.trace)
-    if args.html:
-        Path(args.html).write_text(render_html(trace, args.session), encoding="utf-8")
-        print(f"timeline written to {args.html}")
+    if args.html or args.png:
+        page = render_html(trace, args.session, Path(args.trace).name)
+        if args.html:
+            Path(args.html).write_text(page, encoding="utf-8")
+            print(f"page written to {args.html}")
+        if args.png:
+            save_picture(page, args.png, view=args.hash)
+            print(f"picture written to {args.png}")
         return 0
     for sid in args.session or dict.fromkeys(r.session_id for r in trace.records):
         print(f"session {sid}")
         print(table(trace.for_session(sid).records))
+    return 0
+
+
+def cmd_ui(args: argparse.Namespace) -> int:
+    import webbrowser
+
+    from dars.viewer import make_server
+
+    try:
+        server = make_server(args.traces, args.port)
+    except OSError as error:  # a missing file, or a port in use
+        raise SystemExit(f"cannot start the viewer: {error}") from None
+    with server:
+        url = f"http://127.0.0.1:{server.server_port}/"
+        print(f"deadline viewer on {url} (Ctrl+C to stop)", flush=True)
+        if not args.no_open:
+            webbrowser.open(url)
+        try:
+            server.serve_forever()
+        except KeyboardInterrupt:
+            pass
     return 0
 
 
@@ -355,11 +389,14 @@ def cmd_robot(args: argparse.Namespace) -> int:
 
     ik = args.planner == "ik"
     log = Trace(meta={"run": describe_run()})
-    log.meta["about"] = f"{args.robots} MuJoCo arm(s) following a moving target. " + (
-        "Planner: inverse kinematics that is told where the target is, "
-        f"with every plan held back until {args.latency:g} ms have passed."
-        if ik
-        else f"Planner: the policy served at {args.url}."
+    log.meta["about"] = (
+        f"{args.robots} MuJoCo arm{'s'[: args.robots > 1]} following a moving target. "
+        + (
+            "Planner: inverse kinematics that is told where the target is, "
+            f"with every plan held back until {args.latency:g} ms have passed."
+            if ik
+            else f"Planner: the policy served at {args.url}."
+        )
     )
 
     async def drive(url: str, robot: int) -> None:

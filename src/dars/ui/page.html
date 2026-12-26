@@ -1,0 +1,62 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta http-equiv="Content-Security-Policy" content="@@CSP@@">
+<title>Deadline viewer</title>
+<link rel="icon" href="data:,">
+<style>@@CSS@@</style>
+</head>
+<body>
+<header>
+  <h1>Deadline viewer</h1>
+  <p id="about"></p>
+  <div class="open">
+    <label id="pick-label" hidden>Trace <select id="pick"></select></label>
+    <label class="button" for="file">Open trace…</label>
+    <input id="file" type="file" accept=".json,.jsonl,application/json">
+  </div>
+</header>
+<p id="status" role="status">Loading…</p>
+<main id="main" hidden>
+  <p id="verdict"></p>
+  <form id="filters" aria-label="Filters">
+    <label>Session <select id="session"></select></label>
+    <fieldset id="stages"><legend>Stage</legend></fieldset>
+    <fieldset id="outcomes"><legend>Outcome</legend></fieldset>
+    <fieldset id="zoom"><legend>Seconds</legend>
+      <label>from <input id="from" type="number" step="0.1" min="0"></label>
+      <label>to <input id="to" type="number" step="0.1" min="0"></label>
+      <button type="button" id="earlier" aria-label="Move earlier">◀</button>
+      <button type="button" id="later" aria-label="Move later">▶</button>
+      <button type="button" id="closer" aria-label="Zoom in">+</button>
+      <button type="button" id="wider" aria-label="Zoom out">−</button>
+    </fieldset>
+    <button type="button" id="reset">Reset</button>
+  </form>
+  <div id="grid">
+    <section id="time" aria-labelledby="time-h">
+      <h2 id="time-h">Timeline <small>line: waiting · bar: running · dots up to | : time left to the deadline<span id="arm-key"> · arm: grey holding, red stopped, dotted 3 cm from the target</span><span id="keys"> · arrow keys and Enter for details</span></small></h2>
+      <div id="axis"></div>
+      <div id="lanes" tabindex="-1"></div>
+      <h2>Waiting per stage <small>all sessions and outcomes</small></h2>
+      <div id="queue"></div>
+    </section>
+    <div id="side">
+      <section aria-labelledby="stage-h">
+        <h2 id="stage-h">Latency by stage, ms <small>finished requests in view</small></h2>
+        <div class="scroll"><table id="latency"></table></div>
+      </section>
+      <section id="log" aria-labelledby="log-h">
+        <h2 id="log-h">Late, dropped, cancelled, handed over <small id="log-n"></small></h2>
+        <div class="scroll" tabindex="0" role="region" aria-labelledby="log-h"><table id="incidents"></table></div>
+      </section>
+    </div>
+  </div>
+</main>
+<div id="tip" role="tooltip" hidden></div>
+<script type="application/json" id="data">@@DATA@@</script>
+<script>@@JS@@</script>
+</body>
+</html>
