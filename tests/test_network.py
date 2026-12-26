@@ -17,7 +17,7 @@ from dars.network import PROFILES, Link, Profile
 from dars.protocol import StartOptions
 from dars.recording import replay
 from dars.scheduler import Scheduler
-from tests.doubles import DoubleLLM, DoubleSTT, DoubleTTS
+from tests.doubles import CANNED_REPLY, DoubleLLM, DoubleSTT, DoubleTTS
 
 
 async def echo_time(profile: Profile, payload: bytes = b"x", count: int = 1) -> tuple[bytes, float]:
@@ -91,17 +91,44 @@ async def test_longer_audio_lead_hides_jitter_and_leaves_more_to_discard():
     PROFILES["jittery"] = Profile(delay_ms=20, jitter_ms=60)
     try:
         rows = await network.compare_voice(
-            [DoubleSTT(), DoubleLLM(0.01), DoubleTTS(step_seconds=0.01)],
+            [
+                DoubleSTT(),
+                DoubleLLM(0.01, CANNED_REPLY + CANNED_REPLY),
+                DoubleTTS(step_seconds=0.01),
+            ],
             [conversation(tone(0.4), 1.4, tone(0.4))],
             ["jittery"],
-            [50, 600],
-            repeats=1,
+            [0, 600],
+            repeats=2,
         )
     finally:
         del PROFILES["jittery"]
     short, long = rows
     assert short["gap per turn ms"] > long["gap per turn ms"]
     assert short["left after barge-in p50 ms"] < long["left after barge-in p50 ms"]
+
+
+async def test_slow_uplink_does_not_slow_the_control_loop():
+    pytest.importorskip("mujoco")
+    import numpy as np
+
+    from dars.robot.arm import ReachArm
+    from dars.robot.expert import IKPlanner
+    from dars.robot.loop import run_episode
+
+    arm = ReachArm()
+    noise = np.random.default_rng(0).integers(0, 255, (256, 256, 3), dtype=np.uint8)
+    arm.images = lambda: {"camera1": noise}  # about 130 kB as JPEG: a second at 1 Mbit/s
+    async with (
+        Gateway(Scheduler([IKPlanner()]), port=0) as g,
+        Link(g.url, Profile(mbit=1)) as link,
+        Connection(link.url, StartOptions(mode="robot")) as c,
+    ):
+        began = time.perf_counter()
+        result = await run_episode(c, arm, seconds=3, scene=True)
+        took = time.perf_counter() - began
+    assert result.network_ms > 500
+    assert took < 3.5 and result.plans_used >= 1
 
 
 async def test_robot_takes_the_network_out_of_its_budget():
