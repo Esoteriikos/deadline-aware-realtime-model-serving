@@ -16,6 +16,8 @@ from dataclasses import asdict, dataclass
 from statistics import median
 from typing import Any, Literal
 
+from websockets.exceptions import ConnectionClosed
+
 from dars.client import Connection
 from dars.robot.arm import ReachArm
 from dars.robot.buffer import ActionBuffer
@@ -69,8 +71,9 @@ async def run_episode(
     """One episode. ``planning`` says how plans are used and when they are asked for.
 
     ``single`` uses the first action of a plan and asks again. ``chunks`` runs
-    a whole plan, then asks for the next. ``early`` asks for the next plan
-    every ``replan_every`` ticks while the current one still runs.
+    ``replan_every`` actions, then asks for the next plan. ``early`` asks just
+    as often, but while the current plan still runs, and keeps the rest of it
+    in case the next one is late.
 
     The gateway only sees a request once it has arrived. With ``count_network``
     the budget sent along is shortened by the slowest of the last few round
@@ -95,7 +98,10 @@ async def run_episode(
             if not isinstance(frame, dict):
                 continue
             if frame["type"] == "action":
-                used += buffer.push(frame["values"], int(frame["tick"]), now)
+                plan, tick = frame["values"], int(frame["tick"])
+                if planning == "chunks":
+                    plan = plan[: now - tick + replan_every]
+                used += buffer.push(plan, tick, now)
             elif frame["type"] == "done" and frame["tick"] in sent_at:
                 outside = time.perf_counter() - sent_at.pop(frame["tick"]) - frame["seconds"]
                 recent.append(outside)
@@ -109,6 +115,7 @@ async def run_episode(
                 raise RuntimeError(frame["message"])
 
     receiver = asyncio.create_task(receive())
+    sender: asyncio.Task[None] | None = None
     last_request = -replan_every
     errors: list[float] = []
     run = best_run = held = stopped = late = 0
@@ -138,7 +145,8 @@ async def run_episode(
 
             left = buffer.remaining(tick)
             wanted = left == 0 or (planning == "early" and tick - last_request >= replan_every)
-            if waiting_for is None and wanted and tick >= retry_at:
+            idle = waiting_for is None and (sender is None or sender.done())
+            if idle and wanted and tick >= retry_at:
                 if buffer.stopped_at is not None or not buffer.started:
                     budget_s = idle_budget_s
                 else:
@@ -154,7 +162,8 @@ async def run_episode(
                 if scene:
                     obs["scene"] = arm.scene()
                 sent_at[tick] = time.perf_counter()
-                await connection.send(obs)
+                # On a slow uplink this takes many ticks, and the arm cannot wait for it.
+                sender = asyncio.create_task(connection.send(obs))
                 waiting_for = last_request = tick
             arm.tick()
 
@@ -162,9 +171,11 @@ async def run_episode(
             run = run + 1 if arm.error <= REACH_M else 0
             best_run = max(best_run, run)
     finally:
-        receiver.cancel()
-        with contextlib.suppress(asyncio.CancelledError):
-            await receiver
+        for task in (receiver, sender):
+            if task is not None:
+                task.cancel()
+                with contextlib.suppress(asyncio.CancelledError, ConnectionClosed):
+                    await task
     return EpisodeResult(
         seed=seed,
         planning=planning,

@@ -46,6 +46,7 @@ ROBOT_COLUMNS = [
     "on target %",
     "mean error cm",
     "safe stops",
+    "stopped %",
     "held %",
     "late ticks %",
 ]
