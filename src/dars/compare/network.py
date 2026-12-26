@@ -2,8 +2,7 @@
 
 Voice rows vary how far ahead of playback the gateway sends audio: a longer
 lead hides more jitter and leaves more to throw away after an interruption.
-Robot rows compare one action per call, early planning, and early planning
-with budgets that leave the network out.
+Robot rows compare one action per call with early planning.
 """
 
 from __future__ import annotations
@@ -53,7 +52,6 @@ ROBOT_COLUMNS = [
 ROBOT_VARIANTS: dict[str, dict[str, Any]] = {
     "one action per call": {"planning": "single"},
     "early": {"planning": "early"},
-    "early, network not counted": {"planning": "early", "count_network": False},
 }
 
 
