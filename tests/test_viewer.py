@@ -1,8 +1,16 @@
-from html.parser import HTMLParser
+from __future__ import annotations
+
+import json
+import re
+import threading
+from urllib.error import HTTPError
+from urllib.request import Request, urlopen
+
+import pytest
 
 from dars.cli import main
 from dars.trace import StageRecord, Trace
-from dars.viewer import phases_of, render_html, table
+from dars.viewer import find_traces, make_server, render_html, table
 
 
 def make_trace() -> Trace:
@@ -19,32 +27,46 @@ def make_trace() -> Trace:
     return trace
 
 
-def test_phases_cover_the_whole_request_without_gaps():
-    record = make_trace().records[0]
-    assert phases_of(record, 9.0) == [
-        ("wait", 1.0, 1.05),
-        ("first", 1.05, 1.2),
-        ("stream", 1.2, 1.25),
-    ]
-
-
-def test_unfinished_request_runs_to_the_end_of_the_trace():
-    record = StageRecord("a/x", "a", "x", "x", submitted=1.0, deadline=2.0)
-    assert phases_of(record, 3.0) == [("wait", 1.0, 3.0)]
-
-
 def test_table_lists_times_in_milliseconds():
     lines = table(make_trace().records).splitlines()
     assert lines[1].split() == ["t1/stt", "50", "200", "250", "300", "1", "met"]
     assert lines[2].endswith("missed") and lines[3].endswith("rejected")
 
 
-def test_html_has_one_section_per_session_and_escapes_names():
-    page = render_html(make_trace())
-    HTMLParser().feed(page)
-    assert page.count("<section>") == 2
-    assert "&lt;llm&gt;" in page and "<llm>" not in page
-    assert render_html(make_trace(), ["s2"]).count("<section>") == 1
+def test_page_carries_the_trace_and_nothing_in_it_can_end_the_script():
+    trace = make_trace()
+    trace.records[0].detail["error"] = "</script><script>alert(1)</script>"
+    page = render_html(trace, ["s1"])
+    assert page.count("</script>") == 2 and "alert(1)" in page
+    data = re.search(r'id="data">(.*?)</script>', page, re.S)[1]
+    assert {r["session_id"] for r in json.loads(data)["trace"]["records"]} == {"s1"}
+    assert not re.search(r'(src|href)="https?:', page), "it asks no other server for anything"
+
+
+def get(url: str, **headers: str) -> tuple[int, str]:
+    try:
+        with urlopen(Request(url, headers=headers), timeout=5) as answer:
+            return answer.status, answer.read().decode()
+    except HTTPError as error:
+        return error.code, error.read().decode()
+
+
+def test_server_offers_the_listed_traces_only(tmp_path):
+    make_trace().save(tmp_path / "a.json")
+    (tmp_path / "notes.txt").write_text("private", encoding="utf-8")
+    with make_server([tmp_path], port=0) as server:
+        threading.Thread(target=server.serve_forever, daemon=True).start()
+        assert server.server_address[0] == "127.0.0.1"
+        base = f"http://127.0.0.1:{server.server_port}"
+        status, page = get(base)
+        assert status == 200 and '"names": ["a.json"]' in page
+        assert len(json.loads(get(f"{base}/trace?name=a.json")[1])["records"]) == 3
+        assert get(f"{base}/trace?name=notes.txt")[0] == 404
+        assert get(f"{base}/trace?name=../a.json")[0] == 404
+        assert get(base, Host="elsewhere.example")[0] == 403
+        server.shutdown()
+    with pytest.raises(FileNotFoundError):
+        find_traces([tmp_path / "missing.json"])
 
 
 def test_view_command(tmp_path, capsys):

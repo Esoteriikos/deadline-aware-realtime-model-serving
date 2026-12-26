@@ -27,6 +27,9 @@ sim = [
 policy = [
     "lerobot[smolvla]>=0.7.1",
 ]
+browser = [
+    "playwright>=1.50",
+]
 all = [
     "deadline-aware-realtime-model-serving[speech,llm,sim,policy]",
 ]
