@@ -20,7 +20,7 @@ from dars.scheduler import JobHandle
 
 
 def encode_image(image: np.ndarray, quality: int = 90) -> str:
-    """JPEG as base64: about 15 kB for a 256 x 256 camera, against 260 kB for raw pixels."""
+    """JPEG as base64: 3 to 8 kB for a 256 x 256 camera, where the raw pixels are 197 kB."""
     out = io.BytesIO()
     Image.fromarray(image).save(out, "JPEG", quality=quality)
     return base64.b64encode(out.getvalue()).decode("ascii")

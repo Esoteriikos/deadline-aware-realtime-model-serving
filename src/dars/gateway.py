@@ -26,7 +26,7 @@ from dars.trace import StageRecord
 
 log = logging.getLogger(__name__)
 
-MAX_FRAME = 4 * 2**20  # bytes; three camera frames need about 60 kB
+MAX_FRAME = 4 * 2**20  # bytes; three camera frames need about 25 kB
 
 
 class Session:
