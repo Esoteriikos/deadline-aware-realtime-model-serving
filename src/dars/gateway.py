@@ -13,12 +13,14 @@ import logging
 import uuid
 from collections.abc import Awaitable, Callable
 from dataclasses import asdict
+from pathlib import Path
 from typing import Any
 
 from websockets.asyncio.server import Server, ServerConnection, serve
 from websockets.exceptions import ConnectionClosed
 
 from dars import protocol
+from dars.recording import Recording
 from dars.scheduler import JobHandle, Scheduler
 from dars.trace import StageRecord
 
@@ -144,6 +146,7 @@ class Gateway:
         port: int = 8790,
         input_sample_rate: int = protocol.INPUT_SAMPLE_RATE,
         output_sample_rate: int | None = None,
+        record_dir: str | Path | None = None,
     ) -> None:
         self.scheduler = scheduler
         self.handlers: dict[str, HandlerFactory] = default_handlers()
@@ -156,6 +159,7 @@ class Gateway:
             tts = scheduler.resources.get("tts")
             output_sample_rate = getattr(tts.workers[0], "sample_rate", 24000) if tts else 24000
         self.output_sample_rate = output_sample_rate
+        self.record_dir = None if record_dir is None else Path(record_dir)
         self.server: Server | None = None
         self.sessions: dict[str, Session] = {}
 
@@ -192,6 +196,7 @@ class Gateway:
     async def _connection(self, ws: ServerConnection) -> None:
         session: Session | None = None
         handler: Handler | None = None
+        recording: Recording | None = None
         tasks: set[asyncio.Task[None]] = set()
         try:
             first = await ws.recv()
@@ -213,6 +218,9 @@ class Gateway:
             )
             self.sessions[session_id] = session
             handler = self.handlers[options.mode](session)
+            if self.record_dir is not None:
+                recording = Recording(options)
+                began = self.scheduler.clock.now()
             extra = await handler.start()
             await session.send(
                 {
@@ -224,6 +232,9 @@ class Gateway:
                 }
             )
             async for message in ws:
+                if recording is not None:
+                    data = message if isinstance(message, bytes) else protocol.loads(message)
+                    recording.frames.append((self.scheduler.clock.now() - began, data))
                 if isinstance(message, bytes):
                     await handler.on_audio(message)
                     continue
@@ -254,6 +265,8 @@ class Gateway:
             if session is not None:
                 session.closed = True
                 self.sessions.pop(session.id, None)
+                if recording is not None:
+                    recording.save(self.record_dir / f"{session.id}.jsonl")
             if handler is not None:
                 await handler.close()
             for t in tasks:
