@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
+import math
 import time
 from dataclasses import asdict, dataclass
 from statistics import median
@@ -21,6 +22,7 @@ from dars.client import Connection
 from dars.robot.arm import JOINTS, ReachArm
 from dars.robot.buffer import ActionBuffer, usable
 from dars.robot.handler import encode_image
+from dars.trace import StageRecord, Trace
 
 REACH_M = 0.03  # tip this close to the target counts as on target
 REACH_TICKS = 20  # for this many ticks in a row
@@ -68,6 +70,7 @@ async def run_episode(
     idle_budget_s: float = 2.0,
     cameras: bool = True,
     scene: bool = False,
+    log: Trace | None = None,
 ) -> EpisodeResult:
     """One episode. ``planning`` says how plans are used and when they are asked for.
 
@@ -75,6 +78,9 @@ async def run_episode(
     ``replan_every`` actions, then asks for the next plan. ``early`` asks just
     as often, but while the current plan still runs, and keeps the rest of it
     in case the next one is late.
+
+    ``log`` receives the gateway's records and an ``arm`` event with the error
+    and what the arm did at every tick, both on the gateway's clock.
     """
     arm.reset(seed)
     if cameras:
@@ -88,9 +94,14 @@ async def run_episode(
     online = True
     sent_at: dict[int, float] = {}  # by tick
     network: list[float] = []
+    posted: dict[int, float] = {}  # by tick, once the cameras are done
+    records: list[StageRecord] = []
+    # The gateway's clock minus ours: a request arrives after it was sent, and
+    # its answer is seen after it was given.
+    offset_low, offset_high = -math.inf, math.inf
 
     async def receive() -> None:
-        nonlocal waiting_for, used, invalid, retry_at
+        nonlocal waiting_for, used, invalid, retry_at, offset_low, offset_high
         async for frame in connection.frames():
             if not isinstance(frame, dict):
                 continue
@@ -102,7 +113,12 @@ async def run_episode(
                 if planning == "chunks":
                     plan = plan[: now - tick + replan_every]
                 used += buffer.push(plan, tick, now)
+            elif frame["type"] == "stage":
+                records.append(StageRecord(**frame["record"]))
             elif frame["type"] == "done" and frame["tick"] in sent_at:
+                record = records[-1]  # sent just before
+                offset_low = max(offset_low, record.ended - time.perf_counter())
+                offset_high = min(offset_high, record.submitted - posted.pop(frame["tick"]))
                 network.append(time.perf_counter() - sent_at.pop(frame["tick"]) - frame["seconds"])
                 if frame["tick"] != waiting_for:
                     continue
@@ -131,6 +147,7 @@ async def run_episode(
         if cameras:
             images = await arm.images_async()
             obs["images"] = {name: encode_image(image) for name, image in images.items()}
+        posted[obs["tick"]] = time.perf_counter()
         with contextlib.suppress(ConnectionClosed):
             await connection.send(obs)
 
@@ -138,6 +155,7 @@ async def run_episode(
     sender: asyncio.Task[None] | None = None
     last_request = -replan_every
     errors: list[float] = []
+    modes: list[str] = []
     run = best_run = held = stopped = late = 0
     start = time.perf_counter()
     try:
@@ -185,6 +203,7 @@ async def run_episode(
             arm.tick()
 
             errors.append(arm.error)
+            modes.append(mode)
             run = run + 1 if arm.error <= REACH_M else 0
             best_run = max(best_run, run)
     finally:
@@ -193,6 +212,19 @@ async def run_episode(
                 task.cancel()
                 with contextlib.suppress(asyncio.CancelledError):
                     await task
+    # A gateway that restarted has a new clock, and then no single offset fits.
+    if log is not None and offset_low <= offset_high < math.inf:
+        shift = (offset_low + offset_high) / 2
+        log.records += records
+        log.event(
+            start + shift,
+            connection.session_id,
+            "arm",
+            period_s=arm.dt,
+            error_m=[round(e, 4) for e in errors],
+            modes=modes,
+            reach_m=REACH_M,
+        )
     return EpisodeResult(
         seed=seed,
         planning=planning,

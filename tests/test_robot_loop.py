@@ -10,6 +10,7 @@ from dars.client import Connection
 from dars.gateway import Gateway
 from dars.protocol import StartOptions
 from dars.scheduler import Scheduler
+from dars.trace import Trace
 
 pytest.importorskip("mujoco")
 
@@ -64,6 +65,19 @@ async def test_policy_that_stalls_causes_a_safe_stop_then_recovery():
     assert result.plans_refused >= 1
     assert result.plans_used > 2, "the arm resumed on fresh plans"
     assert result.success
+
+
+async def test_trace_puts_plans_and_arm_error_on_one_clock():
+    log = Trace()
+    result, gateway_trace = await episode(0.1, seconds=2, log=log)
+    (arm,) = log.events
+    assert arm.kind == "arm" and len(arm.detail["error_m"]) == result.ticks
+    assert set(arm.detail["modes"]) <= {"run", "hold", "stop"}
+    assert [r.request_id for r in log.records] == [
+        r.request_id for r in gateway_trace.records if r.outcome == "done"
+    ]
+    # The first request goes out on the first tick.
+    assert abs(arm.t - log.records[0].submitted) < 0.05
 
 
 async def test_slow_cameras_do_not_slow_the_control_loop():

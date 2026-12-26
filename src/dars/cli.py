@@ -63,6 +63,15 @@ def build_parser() -> argparse.ArgumentParser:
         help="single: one call per action; chunks: next plan when empty; early: before that",
     )
     robot.add_argument("--task", default="Reach the red target.")
+    robot.add_argument("--robots", type=int, default=1, help="how many at the same time")
+    robot.add_argument("--trace", default=None, help="write plans and arm error as a trace JSON")
+    robot.add_argument(
+        "--planner",
+        default="gateway",
+        choices=["gateway", "ik"],
+        help="ik: no server needed, plans with inverse kinematics that is told the target",
+    )
+    robot.add_argument("--latency", type=float, default=100.0, help="ik: ms each plan takes")
     robot.set_defaults(func=cmd_robot)
 
     demos = sub.add_parser("robot-demos", help="record a LeRobot dataset to fine-tune SmolVLA")
@@ -225,10 +234,16 @@ def make_workers(args: argparse.Namespace) -> list:
 
 
 def cmd_serve(args: argparse.Namespace) -> int:
+    from dars.compare.common import describe_run
     from dars.gateway import Gateway
 
     async def run() -> None:
-        scheduler = make_scheduler(args, make_workers(args))
+        workers = make_workers(args)
+        scheduler = make_scheduler(args, workers)
+        scheduler.trace.meta["run"] = describe_run()
+        models = (getattr(w, "model_name", None) or getattr(w, "checkpoint", "") for w in workers)
+        named = (f"{w.name} {m}".strip() for w, m in zip(workers, models, strict=True))
+        scheduler.trace.meta["about"] = f"Gateway with {', '.join(named)}."
         gateway = Gateway(scheduler, host=args.host, port=args.port, record_dir=args.record)
         async with gateway:
             print(f"dars gateway listening on {gateway.url} (workers={args.workers})", flush=True)
@@ -327,29 +342,70 @@ def cmd_view(args: argparse.Namespace) -> int:
 
 
 def cmd_robot(args: argparse.Namespace) -> int:
+    from contextlib import AsyncExitStack
+
     from dars.client import Connection
+    from dars.compare.common import describe_run
+    from dars.gateway import Gateway
     from dars.protocol import StartOptions
     from dars.robot.arm import ReachArm
     from dars.robot.loop import run_episode
+    from dars.scheduler import Scheduler
+    from dars.trace import Trace
 
-    async def run() -> None:
+    ik = args.planner == "ik"
+    log = Trace(meta={"run": describe_run()})
+    log.meta["about"] = f"{args.robots} MuJoCo arm(s) following a moving target. " + (
+        "Planner: inverse kinematics that is told where the target is, "
+        f"with every plan held back until {args.latency:g} ms have passed."
+        if ik
+        else f"Planner: the policy served at {args.url}."
+    )
+
+    async def drive(url: str, robot: int) -> None:
         arm = ReachArm()
-        options = StartOptions(mode="robot", options={"task": args.task})
         try:
-            for seed in range(args.episodes):
-                async with Connection(args.url, options) as c:
+            await asyncio.sleep(robot * 0.07)  # robots do not start in step
+            for episode in range(args.episodes):
+                seed = robot + episode * args.robots
+                options = StartOptions(
+                    mode="robot", session=f"robot-{seed + 1}", options={"task": args.task}
+                )
+                async with Connection(url, options) as c:
                     r = await run_episode(
-                        c, arm, seed=seed, seconds=args.seconds, planning=args.planning
+                        c,
+                        arm,
+                        seed=seed,
+                        seconds=args.seconds,
+                        planning=args.planning,
+                        cameras=not ik,
+                        scene=ik,
+                        log=log,
                     )
                 print(
-                    f"episode {seed}: {'reached' if r.success else 'missed'}, "
+                    f"{options.session}: {'reached' if r.success else 'missed'}, "
                     f"on target {r.on_target:.0%}, mean error {r.mean_error_m * 100:.1f} cm, "
                     f"safe stops {r.safe_stops}, held {r.held_ticks} of {r.ticks} ticks"
                 )
         finally:
             arm.close()
 
+    async def run() -> None:
+        async with AsyncExitStack() as stack:
+            url = args.url
+            if ik:
+                from dars.compare.robot import PaddedWorker
+                from dars.robot.expert import IKPlanner
+
+                planner = PaddedWorker(IKPlanner())
+                planner.latency_s = args.latency / 1000.0
+                url = (await stack.enter_async_context(Gateway(Scheduler([planner]), port=0))).url
+            await asyncio.gather(*(drive(url, i) for i in range(args.robots)))
+
     asyncio.run(run())
+    if args.trace:
+        log.save(args.trace)
+        print(f"trace written to {args.trace}")
     return 0
 
 
