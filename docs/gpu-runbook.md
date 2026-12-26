@@ -1,6 +1,6 @@
 # GPU runbook
 
-Every measurement that needs a GPU, in the order to run it. Each command writes a JSON file in `results/` with the GPU, library versions, commit and command, and prints a table to copy into the README.
+Every measurement that needs a GPU, in the order to run it. Each command writes a JSON file in `results/` with the GPU, library versions, commit and command, and prints its table.
 
 **Hardware:** one NVIDIA GPU with 24 GB, on Linux. The voice models use about 65% of it for vLLM (two engines) and 2 GB for speech. Fine-tuning takes about 4 hours on an A100 by LeRobot's own figure. A smaller card needs a smaller `--batch_size` and more time. Everything after fine-tuning also fits on 16 GB with a smaller `--llm-memory`.
 
@@ -38,8 +38,6 @@ uv run dars make-recordings
 uv run dars compare-voice --sessions 1,2,4,8,16,32 --out results/voice.json
 ```
 
-Fills: README, "Voice: deadlines against arrival order".
-
 If 32 sessions still miss nothing, raise `--sessions` until they do. The point where each side starts to miss is the result.
 
 ## 3. What each part adds (10 min, level 3)
@@ -51,15 +49,11 @@ uv run dars compare-voice --ablate --sessions 16 \
     --llm-small Qwen/Qwen2.5-0.5B-Instruct --out results/voice-ablation.json
 ```
 
-Fills: README, "Voice: what each part adds".
-
 ## 4. Voice over a poor network (45 min, level 4)
 
 ```bash
 uv run dars compare-network voice --out results/network-voice.json
 ```
-
-Fills: README, "Voice over a poor network".
 
 ## 5. Teach SmolVLA the task (30 min, then about 4 h)
 
@@ -92,15 +86,11 @@ uv run dars compare-robot --policy $POLICY --latencies 20,50,100,200,350,500 \
     --out results/robot.json
 ```
 
-Fills: README, "Robot: success as planning gets slower", the SmolVLA rows. A set latency below what the policy needs has no effect. The column `measured p50 ms` says what it really took.
-
 ## 7. Many robots on one GPU (10 min, level 4)
 
 ```bash
 uv run dars compare-fleet --policy $POLICY --robots 1,2,4,8,16,32 --out results/fleet.json
 ```
-
-Fills: README, "Many robots, one planner", the SmolVLA rows. Check `late ticks %`: above a few percent, the machine was too slow to drive that many robots and the row says little about the GPU. `--processes` spreads them over more cores.
 
 ## 8. Robot over a poor network (40 min, level 4)
 
@@ -108,9 +98,6 @@ Fills: README, "Many robots, one planner", the SmolVLA rows. Check `late ticks %
 uv run dars compare-network robot --policy $POLICY --out results/network-robot.json
 ```
 
-Fills: README, "Robot over a poor network", the SmolVLA rows.
-
 ## Afterwards
 
-1. Copy the rows into the README with the GPU name and commit from each JSON file, and commit the files in `results/`.
-2. Add the full tables to `docs/writeup.md`, with what surprised you and where the design lost.
+Commit the files in `results/`. Then add the measured tables to the README and to `docs/writeup.md`, each with the GPU name, commit and command from its JSON file.

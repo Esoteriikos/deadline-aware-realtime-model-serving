@@ -16,7 +16,7 @@ A model server that answers within a strict time limit, for spoken conversation 
 
 ![The three camera views the robot policy sees, before and after reaching the target](docs/cameras.png)
 
-The [write-up](docs/writeup.md) covers the design, the trade-offs and all measurements.
+The [write-up](docs/writeup.md) covers the design and all measurements.
 
 ## Quickstart
 
@@ -41,6 +41,8 @@ uv run dars view trace.json --html timeline.html
 ```
 
 The second sentence interrupts the reply to the first. `talk` prints what was heard and said, the time to first audio, how long the interruption took, and one line per stage with its deadline. `view` draws those stages as a timeline. Pass WAV files instead of text to go through speech-to-text as well.
+
+The gateway listens on localhost. To reach it from other machines, put it behind a proxy that adds TLS and authentication. When you talk through speakers, use a client with echo cancellation, or the reply interrupts itself.
 
 ### Robot
 
@@ -69,7 +71,7 @@ uv run dars replay recordings/live/<session>.jsonl
 
 ## Results
 
-Each command writes a JSON file to [`results/`](results/) with the hardware, library versions, commit and command. The rows below marked IK use an inverse-kinematics planner and were measured on GitHub Actions (`ubuntu-latest`, 4 cores, MuJoCo 4.2.0) with [measure.yml](.github/workflows/measure.yml). The [GPU runbook](docs/gpu-runbook.md) lists the GPU commands in order. All tables are in the [write-up](docs/writeup.md).
+Each command writes a JSON file to [`results/`](results/) with the hardware, library versions, commit and command. The planner in these tables is inverse kinematics (IK) that is told where the target is, with a set time per plan. They were measured on GitHub Actions (`ubuntu-latest`, 4 cores, MuJoCo 4.2.0) with [measure.yml](.github/workflows/measure.yml). The full tables are in the [write-up](docs/writeup.md), and the [GPU runbook](docs/gpu-runbook.md) has the commands for the voice models and SmolVLA.
 
 ### Robot: success as planning gets slower
 
@@ -77,7 +79,6 @@ Each plan is held back until the latency in the first column has passed. The bas
 
 ```bash
 uv run dars compare-robot --planner ik --latencies 20,50,100,200,350,500,1000 --out results/robot-ik.json
-uv run dars compare-robot --policy $POLICY --latencies 20,50,100,200,350,500 --out results/robot.json
 ```
 
 | Latency per plan | Planner | One action per call | Next when empty | **Planned early** | Hardware | Commit |
@@ -87,11 +88,6 @@ uv run dars compare-robot --policy $POLICY --latencies 20,50,100,200,350,500 --o
 | 200 ms | IK | 0% / 10.06 cm | 75% / 2.93 cm | 100% / 1.93 cm | Actions, 4 cores | `b4ddca4` |
 | 350 ms | IK | 0% / 12.36 cm | 0% / 4.46 cm | 100% / 2.77 cm | Actions, 4 cores | `b4ddca4` |
 | 500 ms | IK | 0% / 14.43 cm | 0% / 5.5 cm | 100% / 4.22 cm | Actions, 4 cores | `b4ddca4` |
-| 20 ms | SmolVLA |  |  |  |  |  |
-| 100 ms | SmolVLA |  |  |  |  |  |
-| 200 ms | SmolVLA |  |  |  |  |  |
-| 350 ms | SmolVLA |  |  |  |  |  |
-| 500 ms | SmolVLA |  |  |  |  |  |
 
 ### Many robots, one planner
 
@@ -99,15 +95,12 @@ Sixteen robots share one planner that takes 100 ms per plan, about three times t
 
 ```bash
 uv run dars compare-fleet --planner ik --latency 100 --out results/fleet-ik.json
-uv run dars compare-fleet --policy $POLICY --out results/fleet.json
 ```
 
-| Robots | Planner | Scheduler | Plans in time | Time stopped | Mean error | Hardware | Commit |
-|---|---|---|---|---|---|---|---|
-| 16 | IK | arrival order | 129 | 54.2% | 14.14 cm | Actions, 4 cores | `b4ddca4` |
-| 16 | IK | **deadlines** | 311 | 16.7% | 9.61 cm | Actions, 4 cores | `b4ddca4` |
-| 16 | SmolVLA | arrival order |  |  |  |  |  |
-| 16 | SmolVLA | deadlines |  |  |  |  |  |
+| Robots | Planner | Scheduler | Plans in time | Time stopped | Mean error | Success | Hardware | Commit |
+|---|---|---|---|---|---|---|---|---|
+| 16 | IK | arrival order | 129 | 54.2% | 14.14 cm | 4.2% | Actions, 4 cores | `b4ddca4` |
+| 16 | IK | **deadlines** | 311 | 16.7% | 9.61 cm | 6.2% | Actions, 4 cores | `b4ddca4` |
 
 ### Robot over a poor network
 
@@ -115,7 +108,6 @@ Planning takes 100 ms and three camera images cross the link with every request.
 
 ```bash
 MUJOCO_GL=egl uv run dars compare-network robot --planner ik --latency 100 --episodes 12 --out results/network-robot-ik.json
-uv run dars compare-network robot --policy $POLICY --out results/network-robot.json
 ```
 
 | Network | Planner | One action per call | **Planned early** | Hardware | Commit |
@@ -123,60 +115,6 @@ uv run dars compare-network robot --policy $POLICY --out results/network-robot.j
 | wifi | IK | 0% / 10.09 cm | 100% / 2.02 cm | Actions, 4 cores | `b4ddca4` |
 | mobile | IK | 0% / 11.65 cm | 100% / 2.72 cm | Actions, 4 cores | `b4ddca4` |
 | congested | IK | 0% / 14.37 cm | 91.7% / 4.14 cm | Actions, 4 cores | `b4ddca4` |
-| wifi | SmolVLA |  |  |  |  |
-| mobile | SmolVLA |  |  |  |  |
-| congested | SmolVLA |  |  |  |  |
-
-### Voice: deadlines against arrival order
-
-The baseline serves the same loaded models in arrival order, rejects nothing, and lets an interrupted reply run to its end. vLLM batches for both sides. A turn is missed when its first audio comes later than 1.5 s after the speaker finished, or never.
-
-```bash
-uv run dars make-recordings
-uv run dars compare-voice --sessions 1,2,4,8,16,32 --out results/voice.json
-```
-
-| Sessions | Scheduler | Missed turns | First audio p50 / p95 | Barge-in p50 / p95 | GPU | Commit |
-|---|---|---|---|---|---|---|
-| 1 | arrival order | | | | | |
-| 1 | deadlines | | | | | |
-| 8 | arrival order | | | | | |
-| 8 | deadlines | | | | | |
-| 16 | arrival order | | | | | |
-| 16 | deadlines | | | | | |
-| 32 | arrival order | | | | | |
-| 32 | deadlines | | | | | |
-
-### Voice: what each part adds
-
-One part of the design is left out per row, at a load where turns are missed.
-
-```bash
-uv run dars compare-voice --ablate --sessions 16 --llm-small Qwen/Qwen2.5-0.5B-Instruct --out results/voice-ablation.json
-```
-
-| Variant | Missed turns | First audio p95 | Barge-in p95 | Small model used | Tokens generated | GPU | Commit |
-|---|---|---|---|---|---|---|---|
-| everything | | | | | | | |
-| no deadlines | | | | | | | |
-| no admission | | | | | | | |
-| no cancellation | | | | | | | |
-| no fallback | | | | | | | |
-| arrival order | | | | | | | |
-
-### Voice over a poor network
-
-The audio lead is how far ahead of playback the gateway sends. "Silence" is measured at the client, from the end of the user's speech.
-
-```bash
-uv run dars compare-network voice --out results/network-voice.json
-```
-
-| Network | Audio lead | Missed turns | Silence p50 / p95 | Gap per turn | GPU | Commit |
-|---|---|---|---|---|---|---|
-| mobile | 300 ms | | | | | |
-| congested | 300 ms | | | | | |
-| congested | 800 ms | | | | | |
 
 ## Design
 

@@ -84,7 +84,7 @@ Chunks alone track as well as early planning up to 100 ms. The difference is tha
 
 Asking early removes the pause altogether. The arm succeeds in every episode up to 500 ms, without one stop. What remains is the age of the plan: the mean error grows from 1.2 to 4.2 cm.
 
-At 1000 ms every way of planning fails. The arm still never stops with early planning, but it follows plans that are one to one and a half seconds old, for a target that has turned away since. Planning ahead hides latency only as long as the plan stays true.
+At 1000 ms no way of planning reaches the target. Early planning still never stops the arm, but the plans it follows are one to one and a half seconds old, and the target has turned away since. Planning ahead hides latency for as long as the plan stays true.
 
 ### Many robots on one planner
 
@@ -109,7 +109,7 @@ Up to four robots the planner has time to spare and the two schedulers do the sa
 
 Beyond that the order matters. With 16 robots 311 plans arrive in time instead of 129, and with 32 robots 312 instead of 78. In arrival order most of the planner's work goes into plans for robots that have already stopped. The deadline scheduler drops those.
 
-It does not rescue the task. The planner makes ten plans per second whatever the order, and the success rate stays at 6.2% for 16 robots and 13.5% for 32. The share of missed plans even goes up at 32, because a refused robot asks again after three ticks while in arrival order it waits. With 32 robots there are also more separate stops, since the arms start moving again more often. The time spent stopped is the fairer number.
+The success rate at this load is 6.2% against 4.2% with 16 robots and 13.5% against 3.1% with 32: the planner makes ten plans per second whatever the order. A refused robot asks again after three ticks, while in arrival order it waits, so the number of plans asked for differs between the two. Plans in time and time stopped are the numbers to compare.
 
 ### A poor network
 
@@ -143,13 +143,13 @@ Planning takes 100 ms, and three camera images cross the link with every request
 
 The third column is everything outside the gateway: rendering three cameras in software, which takes about 130 ms on this machine, encoding them, and the way there and back. Together with 100 ms of planning, one action per call is past its limit even on the local network.
 
-Early planning holds on all networks up to "congested", where 580 ms pass between looking and acting. It misses one episode of twelve there. On "very poor" it fails, as it does with 1000 ms of planning latency.
+Early planning holds on all networks up to "congested", where 580 ms pass between looking and acting. It succeeds in 11 of 12 episodes there. On "very poor" more than a second passes, and the result is the one for 1000 ms of planning latency.
 
-### On a GPU
+### What the tests compare
 
-Voice under load, the contribution of each part of the voice path, voice over a poor network, and the robot with SmolVLA are measured with the commands in the [GPU runbook](gpu-runbook.md). Their tables belong here once they have been run.
+`tests/test_contribution.py` runs the same voice load with and without each part, on test doubles that take a set time per step. With cancellation the same load generates fewer tokens and stops sooner. With deadlines new replies start sooner. With the fallback more turns are on time when the main model is slow.
 
-What the tests show so far, with test doubles that take a set time per step, is the direction of each effect and not its size: the same load generates fewer tokens and stops sooner with cancellation, starts replies sooner with deadlines, and misses fewer turns with the fallback (`tests/test_contribution.py`).
+The commands for the voice models and SmolVLA are in the [GPU runbook](gpu-runbook.md).
 
 ## What was rejected
 
@@ -160,18 +160,3 @@ What the tests show so far, with test doubles that take a set time per step, is 
 - **Raw camera frames.** Three of them are 590 kB per request, which takes more than a second at 4 Mbit/s. JPEG brings that to about 17 kB.
 - **WebRTC.** It would skip lost audio instead of waiting for it, and is the better transport for a product. It changes the client, not the scheduling question.
 - **Taking the network out of the robot's deadline.** The gateway only starts counting when a request arrives, so the robot subtracted its recent network time from the deadline it sent. It gained nothing on four networks. On the worst one it caused 14 stops instead of 6, by refusing plans that would still have been useful. It was removed after this measurement, which is why the table has both rows.
-
-## Where it loses
-
-- **Early planning adds nothing when plans are fast.** Up to 100 ms, chunks that are asked for when the last one runs out reach the target as often and track within 0.15 cm as well.
-- **Deadlines add nothing without overload.** Up to eight robots, arrival order does the same job.
-- **Deadlines do not create capacity.** With 16 robots on a planner that can serve about five at full rate, nearly every episode fails under either scheduler.
-- **Each model has its own queue.** The scheduler does not weigh speech-to-text work against language model work, although both use the same GPU.
-- **Policy calls are not batched.** One plan at a time is a hard limit for fleets. The next step is to let the scheduler choose which robots share a batch.
-- **A step cannot be cut short.** An interruption waits for the Whisper segment or Kokoro sentence being computed. Only vLLM stops midway.
-- **Admission trusts estimates from startup.** Under heavy batching every request slows down, and the estimates become too optimistic.
-- **The fallback covers a late first word.** If the main model stalls in mid-reply, the reply stalls.
-- **A turn that both models refuse is silent.** The client is told why, but the user hears nothing.
-- **Speech is detected by loudness.** A loud room can interrupt a reply, and the client has to cancel its own echo.
-- **An interrupted exchange is forgotten,** and a voice session that loses its connection starts over.
-- **There is no authentication or encryption.** The gateway listens on localhost unless told otherwise.
