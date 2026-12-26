@@ -42,6 +42,7 @@ SLICE_S = 0.1  # output audio is sent in pieces this long
 class Playback:
     """One turn as the listener hears it."""
 
+    turn_id: str = ""
     until: float = 0.0  # when the audio sent so far will have been played
     gap_s: float = 0.0  # silence heard because audio arrived late
     stop: asyncio.Event = field(default_factory=asyncio.Event)
@@ -133,6 +134,7 @@ class VoiceHandler(Handler):
             await asyncio.wait([old.task])
         await self.session.event(
             "barge_in",
+            turn=old.turn_id,
             cause=cause,
             jobs_cancelled=cancelled,
             latency_ms=(self.session.clock.now() - t0) * 1000.0,
@@ -143,17 +145,22 @@ class VoiceHandler(Handler):
 
     async def _start_turn(self, pcm: bytes | None = None, text: str | None = None) -> None:
         self.turn += 1
-        play = self.playback = Playback()
-        play.task = asyncio.create_task(self._run_turn(self.turn, play, pcm, text))
+        play = self.playback = Playback(turn_id=f"{self.session.id}/t{self.turn}")
+        play.task = asyncio.create_task(self._run_turn(play, pcm, text))
         self.tasks.add(play.task)
         play.task.add_done_callback(self.tasks.discard)
 
-    async def _run_turn(self, turn: int, play: Playback, pcm: bytes | None, text: str | None):
+    async def _run_turn(self, play: Playback, pcm: bytes | None, text: str | None):
         s = self.session
-        turn_id = f"{s.id}/t{turn}"
+        turn_id = play.turn_id
         t_start = s.clock.now()
         try:
-            await s.event("turn_start", turn=turn_id, input="audio" if pcm is not None else "text")
+            await s.event(
+                "turn_start",
+                turn=turn_id,
+                input="text" if pcm is None else "audio",
+                deadline_ms=s.options.deadline_ms,
+            )
             if pcm is not None:
                 stt = s.submit(
                     "stt",

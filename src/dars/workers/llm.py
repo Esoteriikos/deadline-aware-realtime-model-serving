@@ -31,7 +31,7 @@ class VLLMWorker(Worker):
         gpu_memory_utilization: float = 0.5,
         temperature: float = 0.0,
         slots: int = 32,
-        priority: bool = True,
+        use_deadlines: bool = True,
     ) -> None:
         self.model_name = model
         self.dtype = dtype
@@ -39,7 +39,7 @@ class VLLMWorker(Worker):
         self.gpu_memory_utilization = gpu_memory_utilization
         self.temperature = temperature
         self.slots = slots  # streams read at once; the engine does the batching
-        self.priority = priority
+        self.use_deadlines = use_deadlines
         self.engine: Any = None
         self.tokenizer: Any = None
         self.seconds_per_token = 0.02  # both refined at warmup
@@ -62,7 +62,7 @@ class VLLMWorker(Worker):
             dtype=self.dtype,
             max_model_len=self.max_model_len,
             gpu_memory_utilization=self.gpu_memory_utilization,
-            scheduling_policy="priority" if self.priority else "fcfs",
+            scheduling_policy="priority",  # equal priorities run in arrival order
         )
         self.engine = AsyncLLMEngine.from_engine_args(args)
         self.tokenizer = self.engine.get_tokenizer()
@@ -96,7 +96,7 @@ class VLLMWorker(Worker):
             temperature=self.temperature,
             output_kind=RequestOutputKind.DELTA,
         )
-        priority = int(float(inputs.get("deadline", 0.0)) * 1000) if self.priority else 0
+        priority = int(float(inputs.get("deadline", 0.0)) * 1000) if self.use_deadlines else 0
         request_id = uuid.uuid4().hex
 
         async def abort_on_cancel() -> None:
