@@ -8,7 +8,7 @@ scheduler may run another session's work (preemption) or stop pulling
 step is long.
 
 Workers run model code in a thread (``asyncio.to_thread``) so the event loop
-stays responsive while a CPU model computes.
+stays responsive while a model computes.
 """
 
 from __future__ import annotations
@@ -48,7 +48,7 @@ class Worker(ABC):
 
     ``name`` is the resource the worker occupies. Two workers with the same
     name share one queue; the scheduler runs ``slots`` steps on a resource at
-    once (one, for a single GPU or a single CPU model).
+    once (one, for a model that owns a GPU).
     """
 
     name: str = "worker"
@@ -58,6 +58,10 @@ class Worker(ABC):
         """Expected compute time of one step, used to compute slack."""
         return 0.0
 
+    def estimate_first_step_seconds(self, inputs: dict[str, Any]) -> float:
+        """Expected time to the first output, when it differs from later steps."""
+        return self.estimate_step_seconds(inputs)
+
     def estimate_steps(self, inputs: dict[str, Any]) -> int | None:
         """Expected number of steps, or ``None`` if unknown."""
         return None
@@ -66,7 +70,15 @@ class Worker(ABC):
         """Load the model. Called once before the first request."""
         return None
 
+    async def close(self) -> None:
+        """Release the model. Called once when the scheduler stops."""
+        return None
+
     @abstractmethod
     def run(self, inputs: dict[str, Any], cancel: CancelToken) -> AsyncIterator[Any]:
-        """Yield one output per step. Return when the work is complete."""
+        """Yield one output per step. Return when the work is complete.
+
+        The scheduler adds ``inputs["deadline"]`` (seconds on its clock) so a
+        worker whose engine queues requests itself can order them the same way.
+        """
         raise NotImplementedError

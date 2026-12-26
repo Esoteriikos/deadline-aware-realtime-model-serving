@@ -1,4 +1,4 @@
-"""Gateway protocol with the fake handler: streaming, cancel, disconnect."""
+"""Gateway protocol with a text handler double: streaming, cancel, disconnect."""
 
 from __future__ import annotations
 
@@ -10,20 +10,22 @@ from dars.client import Connection
 from dars.gateway import Gateway
 from dars.protocol import StartOptions
 from dars.scheduler import Scheduler
-from dars.workers.fake import FakeWorker
+from tests.doubles import StepWorker, TextHandler
 
 STEP = 0.02
 
 
 @pytest.fixture
 async def gateway():
-    g = Gateway(Scheduler([FakeWorker("fake", step_seconds=STEP)]), port=0)
+    g = Gateway(
+        Scheduler([StepWorker("step", step_seconds=STEP)]), handlers={"text": TextHandler}, port=0
+    )
     async with g:
         yield g
 
 
 async def test_text_streams_one_token_per_word(gateway: Gateway):
-    async with Connection(gateway.url, StartOptions(mode="fake", deadline_ms=2000)) as c:
+    async with Connection(gateway.url, StartOptions(mode="text", deadline_ms=2000)) as c:
         assert c.ready["type"] == "ready" and c.session_id
         await c.send_text("the quick brown fox")
         frames = await c.collect_until_done()
@@ -37,7 +39,7 @@ async def test_text_streams_one_token_per_word(gateway: Gateway):
 
 async def test_cancel_mid_stream_stops_tokens(gateway: Gateway):
     text = " ".join(f"w{i}" for i in range(50))
-    long = StartOptions(mode="fake", budgets_ms={"fake": 10000})
+    long = StartOptions(mode="text", budgets_ms={"step": 10000})
     async with Connection(gateway.url, long) as c:
         await c.send_text(text)
         got = []
@@ -55,8 +57,8 @@ async def test_cancel_mid_stream_stops_tokens(gateway: Gateway):
 
 
 async def test_sessions_are_independent_and_scheduled_by_slack(gateway: Gateway):
-    opts_slow = StartOptions(mode="fake", budgets_ms={"fake": 5000})
-    opts_fast = StartOptions(mode="fake", budgets_ms={"fake": 200})
+    opts_slow = StartOptions(mode="text", budgets_ms={"step": 5000})
+    opts_fast = StartOptions(mode="text", budgets_ms={"step": 200})
     async with (
         Connection(gateway.url, opts_slow) as slow,
         Connection(gateway.url, opts_fast) as fast,
@@ -75,7 +77,7 @@ async def test_sessions_are_independent_and_scheduled_by_slack(gateway: Gateway)
 
 
 async def test_disconnect_cancels_in_flight_work(gateway: Gateway):
-    long = StartOptions(mode="fake", budgets_ms={"fake": 10000})
+    long = StartOptions(mode="text", budgets_ms={"step": 10000})
     async with Connection(gateway.url, long) as c:
         await c.send_text(" ".join(["w"] * 100))
         f = await c.recv(timeout=5)

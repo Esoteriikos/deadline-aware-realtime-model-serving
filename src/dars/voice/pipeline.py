@@ -48,7 +48,6 @@ class VoiceHandler(Handler):
         )
         self.max_tokens = int(opts.get("max_tokens", 48))
         self.llm_pace_s = float(opts.get("llm_pace_ms", 120)) / 1000.0
-        self.text_hint = opts.get("text_hint")
         self.history: list[dict[str, str]] = []
         self.turn = 0
         self.turn_task: asyncio.Task[None] | None = None
@@ -145,7 +144,7 @@ class VoiceHandler(Handler):
                 stt = s.submit(
                     "stt",
                     "stt",
-                    {"pcm": pcm, "sample_rate": self.rate, "text_hint": self.text_hint},
+                    {"pcm": pcm, "sample_rate": self.rate},
                     s.budget("stt", 300),
                     request_id=f"{turn_id}/stt",
                 )
