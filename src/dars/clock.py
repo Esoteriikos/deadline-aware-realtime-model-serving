@@ -8,6 +8,7 @@ tests or replays without touching the scheduler.
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import time
 
 
@@ -34,10 +35,12 @@ def ms(seconds: float | None) -> float | None:
 def enable_precise_timing() -> None:
     """Make asyncio sleeps accurate to about a millisecond on Windows.
 
-    Windows wakes the event loop on a 15.6 ms timer by default and the
-    proactor loop adds jitter on top. Measured on this machine, a 20 ms sleep
-    took 24 ms median and 48 ms worst case; with these two changes it takes
-    20.5 ms median and 21.4 ms worst case. Other platforms need nothing.
+    Windows wakes the event loop on a 15.6 ms timer by default, and the
+    proactor loop adds jitter on top. Up to Python 3.12 the loop's own clock
+    also moves in steps of 15.6 ms, so a sleep can end that much too early.
+    With a 1 ms timer, the selector loop and the precise clock a 20 ms sleep
+    takes 20.5 ms median and 21.4 ms worst case, where it took 24 and 48 ms
+    before. Other platforms need nothing.
     """
     import sys
 
@@ -45,13 +48,21 @@ def enable_precise_timing() -> None:
         return
     import ctypes
 
-    try:
-        ctypes.windll.winmm.timeBeginPeriod(1)  # type: ignore[attr-defined]
-    except (AttributeError, OSError):
-        pass
-    policy = getattr(asyncio, "WindowsSelectorEventLoopPolicy", None)
-    if policy is not None and not isinstance(asyncio.get_event_loop_policy(), policy):
-        try:
-            asyncio.get_running_loop()
-        except RuntimeError:
-            asyncio.set_event_loop_policy(policy())
+    with contextlib.suppress(AttributeError, OSError):
+        ctypes.windll.winmm.timeBeginPeriod(1)
+
+    class PreciseLoop(asyncio.SelectorEventLoop):
+        def __init__(self) -> None:
+            super().__init__()
+            self._clock_resolution = time.get_clock_info("perf_counter").resolution
+
+        def time(self) -> float:
+            return time.perf_counter()
+
+    class PrecisePolicy(asyncio.WindowsSelectorEventLoopPolicy):
+        _loop_factory = PreciseLoop
+
+    with contextlib.suppress(RuntimeError):
+        asyncio.get_running_loop()
+        return  # too late to change the loop
+    asyncio.set_event_loop_policy(PrecisePolicy())
