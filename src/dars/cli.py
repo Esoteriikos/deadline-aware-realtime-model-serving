@@ -25,6 +25,7 @@ def build_parser() -> argparse.ArgumentParser:
     add_scheduler_args(serve)
     add_worker_args(serve)
     serve.add_argument("--trace", default=None, help="write the trace JSON here on exit")
+    serve.add_argument("--record", default=None, help="save each session's input in this folder")
     serve.set_defaults(func=cmd_serve)
 
     talk = sub.add_parser("talk", help="speak WAV files or text to a running gateway")
@@ -38,6 +39,12 @@ def build_parser() -> argparse.ArgumentParser:
     talk.add_argument("--budget", action="append", default=[], help="stage=ms, repeatable")
     talk.add_argument("--max-tokens", type=int, default=48)
     talk.set_defaults(func=cmd_talk)
+
+    rep = sub.add_parser("replay", help="send a recorded session to a running gateway")
+    rep.add_argument("recording", help="JSONL file written by serve --record")
+    rep.add_argument("--url", default="ws://127.0.0.1:8790")
+    rep.add_argument("--trace", default=None, help="write the stage records as a trace JSON")
+    rep.set_defaults(func=cmd_replay)
 
     view = sub.add_parser("view", help="show where the time went in a trace")
     view.add_argument("trace", help="trace JSON written by serve or talk")
@@ -128,7 +135,7 @@ def cmd_serve(args: argparse.Namespace) -> int:
 
     async def run() -> None:
         scheduler = make_scheduler(args, make_workers(args))
-        gateway = Gateway(scheduler, host=args.host, port=args.port)
+        gateway = Gateway(scheduler, host=args.host, port=args.port, record_dir=args.record)
         async with gateway:
             print(f"dars gateway listening on {gateway.url} (workers={args.workers})", flush=True)
             try:
@@ -186,6 +193,22 @@ def cmd_talk(args: argparse.Namespace) -> int:
     if args.out:
         save_reply(result, args.out)
         print(f"reply audio written to {args.out}")
+    if args.trace:
+        result.trace().save(args.trace)
+        print(f"trace written to {args.trace}")
+    return 0
+
+
+def cmd_replay(args: argparse.Namespace) -> int:
+    from dars.recording import Recording, replay
+    from dars.viewer import table
+
+    result = asyncio.run(replay(args.url, Recording.load(args.recording)))
+    for i, (reply, interrupted) in enumerate(
+        zip(result.replies, result.interrupted, strict=True), 1
+    ):
+        print(f"turn {i}{' (interrupted)' if interrupted else ''}: {reply.strip()}")
+    print(table(result.records))
     if args.trace:
         result.trace().save(args.trace)
         print(f"trace written to {args.trace}")
