@@ -34,7 +34,7 @@ legend { float: left; margin-right: 8px; padding: 0; color: var(--muted); }
 #session { max-width: 160px; }
 fieldset label { display: inline-flex; gap: 4px; align-items: center; }
 fieldset input[type=checkbox] { min-height: 0; margin: 0; accent-color: var(--accent); }
-#zoom input { width: 58px; }
+#zoom input { width: 72px; }
 #grid { display: grid; grid-template-columns: minmax(0, 1fr) 440px; gap: 0 18px; }
 #time, #side { min-width: 0; }
 #side { display: flex; flex-direction: column; max-height: calc(100vh - 100px); }

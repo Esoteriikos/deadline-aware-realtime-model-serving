@@ -176,7 +176,7 @@ def browser() -> Iterator[Any]:
 
 
 def save_picture(
-    page: str, path: str | Path, view: str = "", size: tuple[int, int] = (1280, 800)
+    page: str, path: str | Path, view: str = "", size: tuple[int, int] = (1280, 660)
 ) -> None:
     """A PNG of an exported page. ``view`` is what follows ``#`` in the viewer's address."""
     with TemporaryDirectory() as folder, browser() as b:
